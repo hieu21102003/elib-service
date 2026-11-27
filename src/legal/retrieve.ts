@@ -1,4 +1,10 @@
 import {
+  queryAmendmentsForTargetDocs,
+  type AmendmentAction,
+  type AmendmentConfidence,
+  type StoredAmendmentRow,
+} from './amendments.js';
+import {
   formatPgVector,
   type Embedder,
   type Queryable,
@@ -14,10 +20,10 @@ export const DEFAULT_LEGAL_FTS_MAX_DF = 0.6;
 export const DEFAULT_LEGAL_FTS_DF_TTL_MS = 300_000;
 export const DEFAULT_LEGAL_FTS_RANK_NORM = 0;
 export const DEFAULT_LEGAL_RRF_K = 60;
-export const DEFAULT_LEGAL_TOP_K = 8;
-export const DEFAULT_LEGAL_CONTEXT_MAX_CHUNKS = 6;
-export const DEFAULT_LEGAL_CONTEXT_MAX_TOKENS = 4000;
-export const DEFAULT_LEGAL_MIN_COSINE = 0.63;
+export const DEFAULT_LEGAL_TOP_K = 12;
+export const DEFAULT_LEGAL_CONTEXT_MAX_CHUNKS = 8;
+export const DEFAULT_LEGAL_CONTEXT_MAX_TOKENS = 6000;
+export const DEFAULT_LEGAL_MIN_COSINE = 0.65;
 export const DEFAULT_LEGAL_HIGH_COSINE = 0.7;
 const CANDIDATE_LIMIT = 30;
 
@@ -28,6 +34,21 @@ export interface RetrievedChunkScores {
   direct?: number;
 }
 
+export interface ChunkAmendmentRef {
+  source_chunk_key: string;
+  source_so_hieu: string;
+  source_dieu?: string | null;
+  source_khoan?: string | null;
+  target_so_hieu: string;
+  target_dieu: string | null;
+  target_khoan: string | null;
+  target_diem: string | null;
+  action: AmendmentAction;
+  raw_text: string;
+  effective_date: string | null;
+  confidence: AmendmentConfidence;
+}
+
 export interface RetrievedLegalChunk {
   chunk_id?: number;
   chunk_key: string;
@@ -35,6 +56,9 @@ export interface RetrievedLegalChunk {
   ten_van_ban?: string;
   ten_ngan?: string | null;
   dieu_so?: string | null;
+  dieu_ten?: string | null;
+  khoan_so?: string | null;
+  diem?: string | null;
   heading_path: string;
   level: LegalChunkLevel;
   content: string;
@@ -42,7 +66,9 @@ export interface RetrievedLegalChunk {
   cau_truc: CauTrucMap;
   token_count: number;
   scores: RetrievedChunkScores;
-  source: 'direct' | 'hybrid';
+  source: 'direct' | 'hybrid' | 'amendment';
+  amended_by?: ChunkAmendmentRef[];
+  repealed_by?: ChunkAmendmentRef[];
   explain?: {
     vectorRank?: number;
     ftsRank?: number;
@@ -53,6 +79,15 @@ export type DirectMissReason =
   | 'khoan_khong_ton_tai'
   | 'diem_khong_ton_tai'
   | 'dieu_khong_ton_tai';
+
+export interface ClarificationDocOption {
+  so_hieu: string;
+  ten_van_ban: string;
+  ten_ngan: string | null;
+  dieu_so: string;
+  dieu_ten: string | null;
+  ngay_ban_hanh?: string | null;
+}
 
 export interface DirectRefResult {
   matched: boolean;
@@ -66,9 +101,10 @@ export interface DirectRefResult {
   reason?: DirectMissReason;
   available_khoan?: string[];
   available_diem?: string[];
+  matched_docs?: ClarificationDocOption[];
 }
 
-export type RetrieveStatus = 'ok' | 'reference_not_found';
+export type RetrieveStatus = 'ok' | 'reference_not_found' | 'can_lam_ro';
 export type RetrieveConfidence = 'high' | 'medium' | 'low';
 
 export interface RetrieveSignals {
@@ -106,6 +142,8 @@ export interface AvailableLegalDocSummary {
   so_hieu: string;
   ten_van_ban: string;
   ten_ngan: string | null;
+  ngay_ban_hanh?: string | null;
+  phu_luc_khong_nap?: string[];
 }
 
 export interface RetrieveLegalResult {
@@ -113,6 +151,7 @@ export interface RetrieveLegalResult {
   direct: DirectRefResult;
   signals: RetrieveSignals;
   availableDocs?: AvailableLegalDocSummary[];
+  clarificationDocs?: ClarificationDocOption[];
   explain?: RetrieveExplain;
 }
 
@@ -147,6 +186,8 @@ export interface LegalDocRefInfo {
   ten_van_ban: string;
   bi_danh: string[];
   dev_only: boolean;
+  ngay_ban_hanh?: string | null;
+  phu_luc_khong_nap?: string[];
 }
 
 export interface ParsedDirectRef {
@@ -545,12 +586,26 @@ export async function retrieveLegal(
     ten_van_ban: string;
     bi_danh: string[] | null;
     dev_only: boolean;
+    ngay_ban_hanh?: string | Date | null;
+    phu_luc_khong_nap?: string[] | null;
   }>(
-    `SELECT id, so_hieu, ten_ngan, ten_van_ban, bi_danh, dev_only
+    `SELECT id, so_hieu, ten_ngan, ten_van_ban, bi_danh, dev_only, ngay_ban_hanh, phu_luc_khong_nap
        FROM legal_documents d
       WHERE ${devFilterSql}
       ORDER BY id ASC`
   );
+  const normalizeIsoDate = (v: string | Date | null | undefined): string | null => {
+    if (!v) return null;
+    if (v instanceof Date) {
+      if (Number.isNaN(v.getTime())) return null;
+      const y = v.getFullYear();
+      const m = String(v.getMonth() + 1).padStart(2, '0');
+      const d = String(v.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+    const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(v).trim());
+    return m ? m[1] : String(v).trim() || null;
+  };
   const visibleDocs: LegalDocRefInfo[] = docsRes.rows.map((r) => ({
     id: Number(r.id),
     so_hieu: r.so_hieu,
@@ -558,11 +613,27 @@ export async function retrieveLegal(
     ten_van_ban: r.ten_van_ban,
     bi_danh: r.bi_danh ?? [],
     dev_only: r.dev_only,
+    ngay_ban_hanh: normalizeIsoDate(r.ngay_ban_hanh),
+    phu_luc_khong_nap: Array.isArray(r.phu_luc_khong_nap) ? r.phu_luc_khong_nap : [],
   }));
+  const docById = new Map<number, LegalDocRefInfo>();
+  for (const d of visibleDocs) docById.set(d.id, d);
 
   const parsedRef = parseDirectReference(question, visibleDocs);
   let directResult: DirectRefResult = { matched: false };
   const directRows: Array<{ row: RawChunkDbRow; hasDocNameMatch: boolean }> = [];
+  let clarificationDocs: ClarificationDocOption[] | undefined;
+
+  const compareDocsStable = (
+    a: { so_hieu: string; ngay_ban_hanh?: string | null; docId?: number },
+    b: { so_hieu: string; ngay_ban_hanh?: string | null; docId?: number }
+  ): number => {
+    const shCmp = a.so_hieu.localeCompare(b.so_hieu, 'vi', { numeric: true });
+    if (shCmp !== 0) return shCmp;
+    const dateCmp = String(b.ngay_ban_hanh ?? '').localeCompare(String(a.ngay_ban_hanh ?? ''));
+    if (dateCmp !== 0) return dateCmp;
+    return (a.docId ?? 0) - (b.docId ?? 0);
+  };
 
   if (parsedRef.matched && parsedRef.dieu) {
     const directBase: DirectRefResult = {
@@ -625,17 +696,25 @@ export async function retrieveLegal(
         byDoc.set(docId, arr);
       }
 
-      // Giới hạn số chunk direct tối đa cho 1 Điều đã tách khi người dùng chỉ hỏi tên Điều (không chỉ định Khoản),
-      // tránh một Điều dài tách thành nhiều Khoản chiếm hết trần 6 chunk / 4000 token.
+      // Giới hạn số chunk direct tối đa cho 1 Điều đã tách khi người dùng chỉ định tên văn bản (hoặc chỉ có 1 văn bản khớp),
+      // tránh một Điều dài tách thành nhiều Khoản chiếm hết trần ngữ cảnh.
       const maxDirectPerSplitArticle = Math.max(1, Math.min(3, Math.floor(maxChunks / 2)));
 
       let anyExists = false;
       let anyKhoanExists = false;
-      const chosenRows: RawChunkDbRow[] = [];
+      const existingDocEntries: Array<{
+        docId: number;
+        so_hieu: string;
+        ngay_ban_hanh: string | null;
+        docInfo?: LegalDocRefInfo;
+        representative: RawChunkDbRow;
+        matchingRows: RawChunkDbRow[];
+      }> = [];
+      const fallbackMissRows: RawChunkDbRow[] = [];
       const availableKhoanSet = new Set<string>();
       const availableDiemSet = new Set<string>();
 
-      for (const [, docRows] of byDoc) {
+      for (const [docId, docRows] of byDoc) {
         for (const r of docRows) {
           const ct = r.cau_truc ?? {};
           for (const k of Object.keys(ct)) {
@@ -658,44 +737,94 @@ export async function retrieveLegal(
         }
         if (matchingClaimChunks.length > 0) {
           anyExists = true;
-          if (!parsedRef.khoan && !parsedRef.diem && matchingClaimChunks.length > 1) {
-            // Điều đã tách thành nhiều chunk Khoản/Điểm: lấy tối đa maxDirectPerSplitArticle chunk đầu (giữ chỗ cho hybrid)
-            chosenRows.push(...matchingClaimChunks.slice(0, maxDirectPerSplitArticle));
-          } else {
-            // Nếu có chunk cấp chi tiết khớp chính xác (diem > khoan > dieu), ưu tiên nó
-            const exactDiem = parsedRef.diem
-              ? matchingClaimChunks.find((r) => r.level === 'diem' && r.diem?.toLowerCase() === parsedRef.diem)
-              : undefined;
-            const exactKhoan = parsedRef.khoan
-              ? matchingClaimChunks.find((r) => r.level === 'khoan' && r.khoan_so?.toLowerCase() === parsedRef.khoan)
-              : undefined;
-            if (exactDiem) chosenRows.push(exactDiem);
-            else if (exactKhoan) chosenRows.push(exactKhoan);
-            else chosenRows.push(matchingClaimChunks[0]);
-          }
+          // Chọn 1 chunk đại diện tốt nhất (diem > khoan > dieu > đầu tiên)
+          const exactDiem = parsedRef.diem
+            ? matchingClaimChunks.find((r) => r.level === 'diem' && r.diem?.toLowerCase() === parsedRef.diem)
+            : undefined;
+          const exactKhoan = parsedRef.khoan
+            ? matchingClaimChunks.find((r) => r.level === 'khoan' && r.khoan_so?.toLowerCase() === parsedRef.khoan)
+            : undefined;
+          const dieuLevel = !parsedRef.khoan && !parsedRef.diem
+            ? matchingClaimChunks.find((r) => r.level === 'dieu')
+            : undefined;
+          const representative = exactDiem ?? exactKhoan ?? dieuLevel ?? matchingClaimChunks[0];
+          const dInfo = docById.get(docId);
+          existingDocEntries.push({
+            docId,
+            so_hieu: representative.so_hieu,
+            ngay_ban_hanh: dInfo?.ngay_ban_hanh ?? null,
+            docInfo: dInfo,
+            representative,
+            matchingRows: matchingClaimChunks,
+          });
         } else {
-          // Điều có nhưng Khoản/Điểm không có -> VẪN trả chunk đại diện!
-          // Nếu Khoản có tồn tại (chỉ thiếu Điểm), ưu tiên trả đúng chunk của Khoản đó thay vì Khoản 1.
+          // Điều có nhưng Khoản/Điểm không có -> lưu chunk đại diện phòng trường hợp toàn bộ các VB đều thiếu
           const matchingKhoanRow = parsedRef.khoan
             ? docRows.find((r) => validateClaim({ cau_truc: r.cau_truc ?? {} }, parsedRef.khoan))
             : undefined;
           const dieuChunk = matchingKhoanRow ?? docRows.find((r) => r.level === 'dieu') ?? docRows[0];
-          chosenRows.push(dieuChunk);
+          fallbackMissRows.push(dieuChunk);
         }
       }
 
-      if (!parsedRef.matchedDoc && byDoc.size === 1) {
-        directBase.so_hieu = chosenRows[0].so_hieu;
-        if (chosenRows[0].ten_van_ban) directBase.ten_van_ban = chosenRows[0].ten_van_ban;
-        if (chosenRows[0].ten_ngan !== undefined) directBase.ten_ngan = chosenRows[0].ten_ngan;
-      }
+      // Sắp xếp ổn định các văn bản khớp theo so_hieu / ngay_ban_hanh
+      existingDocEntries.sort((a, b) => compareDocsStable(a, b));
 
-      const availableKhoan = Array.from(availableKhoanSet);
-      const availableDiem = Array.from(availableDiemSet);
-
+      const chosenRows: RawChunkDbRow[] = [];
       if (anyExists) {
-        directResult = { ...directBase, exists: true };
+        if (!parsedRef.matchedDoc && existingDocEntries.length >= 2) {
+          // Nhiều văn bản cùng có Điều (hoặc Khoản/Điểm) và câu hỏi KHÔNG nêu tên văn bản:
+          // mỗi văn bản tối đa 1 suất (1 chunk đại diện), trả status='can_lam_ro' (không gọi LLM ở tầng chat).
+          clarificationDocs = existingDocEntries.map((entry) => ({
+            so_hieu: entry.so_hieu,
+            ten_van_ban: entry.representative.ten_van_ban ?? entry.docInfo?.ten_van_ban ?? entry.so_hieu,
+            ten_ngan:
+              entry.representative.ten_ngan !== undefined
+                ? entry.representative.ten_ngan
+                : entry.docInfo?.ten_ngan ?? null,
+            dieu_so: entry.representative.dieu_so ?? parsedRef.dieu ?? '',
+            dieu_ten: entry.representative.dieu_ten ?? null,
+            ngay_ban_hanh: entry.ngay_ban_hanh,
+          }));
+          for (const entry of existingDocEntries) {
+            chosenRows.push(entry.representative);
+          }
+          directResult = {
+            ...directBase,
+            exists: true,
+            matched_docs: clarificationDocs,
+          };
+        } else {
+          // Đúng 1 văn bản khớp (có nêu tên hoặc duy nhất 1 văn bản có Khoản/Điểm đó)
+          const only = existingDocEntries[0];
+          if (!parsedRef.matchedDoc && only) {
+            directBase.so_hieu = only.so_hieu;
+            if (only.representative.ten_van_ban ?? only.docInfo?.ten_van_ban) {
+              directBase.ten_van_ban = only.representative.ten_van_ban ?? only.docInfo?.ten_van_ban;
+            }
+            if (only.representative.ten_ngan !== undefined || only.docInfo?.ten_ngan !== undefined) {
+              directBase.ten_ngan =
+                only.representative.ten_ngan !== undefined
+                  ? only.representative.ten_ngan
+                  : only.docInfo?.ten_ngan ?? null;
+            }
+          }
+          if (!parsedRef.khoan && !parsedRef.diem && only.matchingRows.length > 1) {
+            chosenRows.push(...only.matchingRows.slice(0, maxDirectPerSplitArticle));
+          } else {
+            chosenRows.push(only.representative);
+          }
+          directResult = { ...directBase, exists: true };
+        }
       } else {
+        chosenRows.push(...fallbackMissRows);
+        if (!parsedRef.matchedDoc && byDoc.size === 1 && chosenRows[0]) {
+          directBase.so_hieu = chosenRows[0].so_hieu;
+          if (chosenRows[0].ten_van_ban) directBase.ten_van_ban = chosenRows[0].ten_van_ban;
+          if (chosenRows[0].ten_ngan !== undefined) directBase.ten_ngan = chosenRows[0].ten_ngan;
+        }
+        const availableKhoan = Array.from(availableKhoanSet);
+        const availableDiem = Array.from(availableDiemSet);
         let reason: DirectMissReason = 'khoan_khong_ton_tai';
         if (parsedRef.khoan && !anyKhoanExists) {
           reason = 'khoan_khong_ton_tai';
@@ -718,6 +847,80 @@ export async function retrieveLegal(
     }
   }
   const directMs = Date.now() - tDirect0;
+
+  // Nếu trạng thái là 'can_lam_ro' (nhiều văn bản cùng khớp tham chiếu trực tiếp không nêu tên VB):
+  // trả ngay danh sách làm rõ & mỗi văn bản tối đa 1 chunk đại diện, KHÔNG gọi embedding/vector/FTS.
+  if (clarificationDocs && clarificationDocs.length >= 2) {
+    const clarifySelected: RetrievedLegalChunk[] = [];
+    let tokSum = 0;
+    for (const { row } of directRows) {
+      if (clarifySelected.length >= maxChunks) break;
+      const chTok = Math.max(0, Number(row.token_count ?? 0));
+      if (clarifySelected.length > 0 && tokSum + chTok > maxContextTokens) continue;
+      const docInfo = docById.get(Number(row.document_id));
+      clarifySelected.push({
+        ...(row.chunk_id !== undefined ? { chunk_id: Number(row.chunk_id) } : {}),
+        chunk_key: row.chunk_key,
+        so_hieu: row.so_hieu,
+        ...(row.ten_van_ban ?? docInfo?.ten_van_ban ? { ten_van_ban: row.ten_van_ban ?? docInfo?.ten_van_ban } : {}),
+        ...(row.ten_ngan !== undefined || docInfo?.ten_ngan !== undefined
+          ? { ten_ngan: row.ten_ngan !== undefined ? row.ten_ngan : docInfo?.ten_ngan ?? null }
+          : {}),
+        ...(row.dieu_so !== undefined ? { dieu_so: row.dieu_so } : {}),
+        ...(row.dieu_ten !== undefined ? { dieu_ten: row.dieu_ten } : {}),
+        ...(row.khoan_so !== undefined ? { khoan_so: row.khoan_so } : {}),
+        ...(row.diem !== undefined ? { diem: row.diem } : {}),
+        heading_path: row.heading_path,
+        level: row.level,
+        content: expandChunkContent(row),
+        flags: Array.isArray(row.flags) ? row.flags : [],
+        cau_truc: (row.cau_truc ?? {}) as CauTrucMap,
+        token_count: chTok,
+        scores: { rrf: 0, direct: 1 },
+        source: 'direct',
+      });
+      tokSum += chTok;
+    }
+
+    const clarifyResult: RetrieveLegalResult = {
+      chunks: clarifySelected,
+      direct: directResult,
+      signals: {
+        maxCosine: 0,
+        ftsHitTokens: 0,
+        ftsTokensUsed: [],
+        status: 'can_lam_ro',
+        confidence: 'low',
+      },
+      availableDocs: visibleDocs.map((d) => ({
+        so_hieu: d.so_hieu,
+        ten_van_ban: d.ten_van_ban,
+        ten_ngan: d.ten_ngan,
+        ngay_ban_hanh: d.ngay_ban_hanh ?? null,
+        phu_luc_khong_nap: d.phu_luc_khong_nap ?? [],
+      })),
+      clarificationDocs,
+    };
+    if (opts.explain) {
+      clarifyResult.explain = {
+        rawTokens: [],
+        droppedStopwords: [],
+        droppedHighDf: [],
+        keptLowestDfFallback: false,
+        ftsQuery: null,
+        ftsRankNorm,
+        totalChunksInScope: 0,
+        latencyMs: {
+          total: Date.now() - tStart,
+          direct: directMs,
+          embedQuery: 0,
+          vector: 0,
+          fts: 0,
+        },
+      };
+    }
+    return clarifyResult;
+  }
 
   // --- Bước 2: Tìm kiếm Vector (top 30 theo cosine) ---
   const tEmbed0 = Date.now();
@@ -843,9 +1046,16 @@ export async function retrieveLegal(
   // Gắn direct lên đầu và khử trùng theo chunk_key
   const directKeySet = new Set<string>();
   const directEntries: CandidateEntry[] = [];
-  // Xếp direct có tên văn bản lên trước direct không có tên văn bản
+  // Xếp direct có tên văn bản lên trước; cùng nhóm thì sắp ổn định theo so_hieu / ngay_ban_hanh / position
   const sortedDirectRaw = [...directRows].sort((a, b) => {
     if (a.hasDocNameMatch !== b.hasDocNameMatch) return a.hasDocNameMatch ? -1 : 1;
+    const da = docById.get(Number(a.row.document_id));
+    const db = docById.get(Number(b.row.document_id));
+    const docCmp = compareDocsStable(
+      { so_hieu: a.row.so_hieu, ngay_ban_hanh: da?.ngay_ban_hanh, docId: Number(a.row.document_id) },
+      { so_hieu: b.row.so_hieu, ngay_ban_hanh: db?.ngay_ban_hanh, docId: Number(b.row.document_id) }
+    );
+    if (docCmp !== 0) return docCmp;
     return a.row.position - b.row.position;
   });
 
@@ -870,8 +1080,11 @@ export async function retrieveLegal(
     ...topHybrid.filter((e) => !directKeySet.has(e.row.chunk_key)),
   ];
 
-  // --- Bước 5: Mở rộng ngữ cảnh, đẩy chu_thich_cap_chuong xuống cuối, cắt theo trần 6 chunk / 4000 token ---
-  const toOutputChunk = (e: CandidateEntry): RetrievedLegalChunk => {
+  // --- Bước 5: Mở rộng ngữ cảnh, đẩy chu_thich_cap_chuong xuống cuối, cắt theo trần chunk / token ---
+  const toOutputChunk = (
+    e: CandidateEntry,
+    overrideSource?: 'direct' | 'hybrid' | 'amendment'
+  ): RetrievedLegalChunk => {
     const content = expandChunkContent(e.row);
     const flags = Array.isArray(e.row.flags) ? e.row.flags : [];
     const cauTruc = (e.row.cau_truc ?? {}) as CauTrucMap;
@@ -881,7 +1094,7 @@ export async function retrieveLegal(
       rrf: Number(e.rrf.toFixed(6)),
       ...(e.isDirect ? { direct: 1 } : {}),
     };
-    const docInfo = visibleDocs.find((d) => d.id === Number(e.row.document_id));
+    const docInfo = docById.get(Number(e.row.document_id));
     const resolvedTenVanBan = e.row.ten_van_ban ?? docInfo?.ten_van_ban;
     const resolvedTenNgan = e.row.ten_ngan !== undefined ? e.row.ten_ngan : docInfo?.ten_ngan ?? null;
     const out: RetrievedLegalChunk = {
@@ -891,6 +1104,9 @@ export async function retrieveLegal(
       ...(resolvedTenVanBan ? { ten_van_ban: resolvedTenVanBan } : {}),
       ...(resolvedTenNgan !== undefined ? { ten_ngan: resolvedTenNgan } : {}),
       ...(e.row.dieu_so !== undefined ? { dieu_so: e.row.dieu_so } : {}),
+      ...(e.row.dieu_ten !== undefined ? { dieu_ten: e.row.dieu_ten } : {}),
+      ...(e.row.khoan_so !== undefined ? { khoan_so: e.row.khoan_so } : {}),
+      ...(e.row.diem !== undefined ? { diem: e.row.diem } : {}),
       heading_path: e.row.heading_path,
       level: e.row.level,
       content,
@@ -898,7 +1114,7 @@ export async function retrieveLegal(
       cau_truc: cauTruc,
       token_count: Number(e.row.token_count ?? 0),
       scores,
-      source: e.isDirect ? 'direct' : 'hybrid',
+      source: overrideSource ?? (e.isDirect ? 'direct' : 'hybrid'),
     };
     if (opts.explain) {
       out.explain = {
@@ -909,7 +1125,7 @@ export async function retrieveLegal(
     return out;
   };
 
-  const allMapped = mergedEntries.map(toOutputChunk);
+  const allMapped = mergedEntries.map((e) => toOutputChunk(e));
   // Chunk can_cu có flag chu_thich_cap_chuong luôn xếp sau cùng
   const prioritized = [
     ...allMapped.filter((c) => !isChapterFootnoteChunk(c)),
@@ -926,6 +1142,141 @@ export async function retrieveLegal(
     }
     selected.push(ch);
     tokenSum += chTok;
+  }
+
+  // --- Bước 5b (L2.7): Đối chiếu chỉ mục sửa đổi/bãi bỏ (legal_amendments) và ưu tiên bơm chunk nguồn ---
+  if (selected.length > 0) {
+    const targetSoHieus = Array.from(new Set(selected.map((c) => c.so_hieu)));
+    const storedAmendments = await queryAmendmentsForTargetDocs(opts.pool, targetSoHieus, allowDevOnly);
+
+    if (storedAmendments.length > 0) {
+      const doesAmendmentApply = (a: StoredAmendmentRow, ch: RetrievedLegalChunk): boolean => {
+        if (a.target_so_hieu !== ch.so_hieu) return false;
+        if (a.confidence === 'doc_level') return true;
+        if (!ch.dieu_so || !a.target_dieu) return false;
+        if (ch.dieu_so.toLowerCase() !== a.target_dieu.toLowerCase()) return false;
+        if (ch.level === 'khoan' && ch.khoan_so && a.target_khoan) {
+          if (ch.khoan_so.toLowerCase() !== a.target_khoan.toLowerCase()) return false;
+        }
+        if (ch.level === 'diem' && ch.diem && a.target_diem) {
+          if (ch.diem.toLowerCase() !== a.target_diem.toLowerCase()) return false;
+        }
+        return true;
+      };
+
+      const toAmendmentRef = (a: StoredAmendmentRow): ChunkAmendmentRef => ({
+        source_chunk_key: a.source_chunk_key,
+        source_so_hieu: a.source_so_hieu,
+        source_dieu: a.source_dieu_so ?? null,
+        source_khoan: a.source_khoan_so ?? null,
+        target_so_hieu: a.target_so_hieu,
+        target_dieu: a.target_dieu,
+        target_khoan: a.target_khoan,
+        target_diem: a.target_diem,
+        action: a.action,
+        raw_text: a.raw_text,
+        effective_date: normalizeIsoDate(a.effective_date),
+        confidence: a.confidence,
+      });
+
+      const protectedTargetKeys = new Set<string>();
+      const neededSourceKeys: string[] = [];
+      const neededSet = new Set<string>();
+
+      for (const ch of selected) {
+        const matched = storedAmendments.filter((a) => doesAmendmentApply(a, ch));
+        if (matched.length === 0) continue;
+        protectedTargetKeys.add(ch.chunk_key);
+        const amendedRefs: ChunkAmendmentRef[] = [];
+        const repealedRefs: ChunkAmendmentRef[] = [];
+        for (const a of matched) {
+          const ref = toAmendmentRef(a);
+          if (a.action === 'bai_bo') {
+            repealedRefs.push(ref);
+          } else {
+            amendedRefs.push(ref);
+          }
+          if (!neededSet.has(a.source_chunk_key)) {
+            neededSet.add(a.source_chunk_key);
+            neededSourceKeys.push(a.source_chunk_key);
+          }
+        }
+        if (amendedRefs.length > 0) ch.amended_by = amendedRefs;
+        if (repealedRefs.length > 0) ch.repealed_by = repealedRefs;
+      }
+
+      const existingKeys = new Set(selected.map((c) => c.chunk_key));
+      const missingSourceKeys = neededSourceKeys.filter((k) => !existingKeys.has(k));
+
+      if (missingSourceKeys.length > 0) {
+        try {
+          const srcRes = await opts.pool.query<RawChunkDbRow>(
+            `SELECT c.id AS chunk_id, c.chunk_key, c.document_id, d.so_hieu, d.ten_van_ban, d.ten_ngan,
+                    c.heading_path, c.level, c.dieu_so, c.dieu_ten, c.khoan_so, c.diem,
+                    c.content, c.embed_text, c.token_count, c.flags, c.cau_truc, c.position
+               FROM legal_chunks c
+               JOIN legal_documents d ON d.id = c.document_id
+              WHERE ${devFilterSql}
+                AND c.chunk_key = ANY($1::text[])`,
+            [missingSourceKeys]
+          );
+          const rowByKey = new Map<string, RawChunkDbRow>();
+          for (const r of srcRes.rows) rowByKey.set(r.chunk_key, r);
+
+          for (const srcKey of missingSourceKeys) {
+            const row = rowByKey.get(srcKey);
+            if (!row) continue;
+            const fromHybrid = hybridMap.get(srcKey);
+            const amendChunk = toOutputChunk(
+              {
+                row,
+                vectorScore: fromHybrid?.vectorScore,
+                ftsScore: fromHybrid?.ftsScore,
+                vectorRank: fromHybrid?.vectorRank,
+                ftsRank: fromHybrid?.ftsRank,
+                rrf: fromHybrid?.rrf ?? 0,
+                isDirect: false,
+                directHasDocName: false,
+              },
+              'amendment'
+            );
+            const amendTok = Math.max(0, amendChunk.token_count);
+
+            // Không vượt trần maxChunks / maxContextTokens: ưu tiên chunk sửa đổi hơn chunk hybrid thấp nhất
+            while (
+              selected.length >= maxChunks ||
+              (selected.length > 0 && tokenSum + amendTok > maxContextTokens)
+            ) {
+              // Tìm chunk hybrid thấp nhất ở cuối danh sách (không loại direct, không loại amendment, không loại chunk đích và chunk nguồn sửa đổi đã có sẵn)
+              let evictIdx = -1;
+              for (let idx = selected.length - 1; idx >= 0; idx--) {
+                if (
+                  selected[idx].source === 'hybrid' &&
+                  !protectedTargetKeys.has(selected[idx].chunk_key) &&
+                  !neededSet.has(selected[idx].chunk_key)
+                ) {
+                  evictIdx = idx;
+                  break;
+                }
+              }
+              if (evictIdx === -1) break;
+              const [removed] = selected.splice(evictIdx, 1);
+              tokenSum -= Math.max(0, removed.token_count);
+            }
+
+            if (
+              selected.length < maxChunks &&
+              (selected.length === 0 || tokenSum + amendTok <= maxContextTokens)
+            ) {
+              selected.push(amendChunk);
+              tokenSum += amendTok;
+            }
+          }
+        } catch {
+          // Bỏ qua an toàn nếu mock DB không hỗ trợ truy vấn chunk_key = ANY(...)
+        }
+      }
+    }
   }
 
   // --- Bước 6: Trạng thái tham chiếu & tín hiệu độ tin cậy (3 mức: low / medium / high) ---
@@ -961,6 +1312,8 @@ export async function retrieveLegal(
       so_hieu: d.so_hieu,
       ten_van_ban: d.ten_van_ban,
       ten_ngan: d.ten_ngan,
+      ngay_ban_hanh: d.ngay_ban_hanh ?? null,
+      phu_luc_khong_nap: d.phu_luc_khong_nap ?? [],
     })),
   };
 

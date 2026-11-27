@@ -191,9 +191,9 @@ class MockRetrieveDb implements Queryable {
 }
 
 describe('L2.3 Config & CLI defaults', () => {
-  it('mặc định LEGAL_EMBED_MAX_TOKENS=2040, LEGAL_MIN_COSINE=0.63, LEGAL_HIGH_COSINE=0.70, LEGAL_FTS_RANK_NORM=0', () => {
+  it('mặc định LEGAL_EMBED_MAX_TOKENS=2040, LEGAL_MIN_COSINE=0.65, LEGAL_HIGH_COSINE=0.70, LEGAL_FTS_RANK_NORM=0', () => {
     expect(DEFAULT_LEGAL_EMBED_MAX_TOKENS).toBe(2040);
-    expect(DEFAULT_LEGAL_MIN_COSINE).toBe(0.63);
+    expect(DEFAULT_LEGAL_MIN_COSINE).toBe(0.65);
     expect(DEFAULT_LEGAL_HIGH_COSINE).toBe(0.7);
     expect(DEFAULT_LEGAL_FTS_RANK_NORM).toBe(0);
   });

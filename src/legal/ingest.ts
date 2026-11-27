@@ -1549,25 +1549,26 @@ export async function ingestLegalMarkdownFile(
          so_hieu, loai_van_ban, ten_van_ban, ten_ngan, ban_hop_nhat,
          co_quan_ban_hanh, ngay_ban_hanh, ngay_hieu_luc, trang_thai,
          sua_doi_van_ban, bi_danh, nguon_url, dev_only,
-         md_sha256, embed_model, ingested_at
+         md_sha256, embed_model, phu_luc_khong_nap, ingested_at
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
        ON CONFLICT (so_hieu) DO UPDATE SET
-         loai_van_ban     = EXCLUDED.loai_van_ban,
-         ten_van_ban      = EXCLUDED.ten_van_ban,
-         ten_ngan         = EXCLUDED.ten_ngan,
-         ban_hop_nhat     = EXCLUDED.ban_hop_nhat,
-         co_quan_ban_hanh = EXCLUDED.co_quan_ban_hanh,
-         ngay_ban_hanh    = EXCLUDED.ngay_ban_hanh,
-         ngay_hieu_luc    = EXCLUDED.ngay_hieu_luc,
-         trang_thai       = EXCLUDED.trang_thai,
-         sua_doi_van_ban  = EXCLUDED.sua_doi_van_ban,
-         bi_danh          = EXCLUDED.bi_danh,
-         nguon_url        = EXCLUDED.nguon_url,
-         dev_only         = EXCLUDED.dev_only,
-         md_sha256        = EXCLUDED.md_sha256,
-         embed_model      = EXCLUDED.embed_model,
-         ingested_at      = now()
+         loai_van_ban      = EXCLUDED.loai_van_ban,
+         ten_van_ban       = EXCLUDED.ten_van_ban,
+         ten_ngan          = EXCLUDED.ten_ngan,
+         ban_hop_nhat      = EXCLUDED.ban_hop_nhat,
+         co_quan_ban_hanh  = EXCLUDED.co_quan_ban_hanh,
+         ngay_ban_hanh     = EXCLUDED.ngay_ban_hanh,
+         ngay_hieu_luc     = EXCLUDED.ngay_hieu_luc,
+         trang_thai        = EXCLUDED.trang_thai,
+         sua_doi_van_ban   = EXCLUDED.sua_doi_van_ban,
+         bi_danh           = EXCLUDED.bi_danh,
+         nguon_url         = EXCLUDED.nguon_url,
+         dev_only          = EXCLUDED.dev_only,
+         md_sha256         = EXCLUDED.md_sha256,
+         embed_model       = EXCLUDED.embed_model,
+         phu_luc_khong_nap = EXCLUDED.phu_luc_khong_nap,
+         ingested_at       = now()
        RETURNING id`,
       [
         fm.so_hieu,
@@ -1585,6 +1586,7 @@ export async function ingestLegalMarkdownFile(
         parsed.devOnly,
         parsed.mdSha256,
         embedder.model,
+        ingestMetadata.phuLucKhongNap,
       ]
     );
 

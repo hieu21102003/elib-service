@@ -13,18 +13,35 @@ const migrationsDir = path.resolve(process.cwd(), 'migrations');
 const initSqlPath = path.join(migrationsDir, '001_init.sql');
 const upSqlPath = path.join(migrationsDir, '009_legal_rag.sql');
 const downSqlPath = path.join(migrationsDir, 'down', '009_legal_rag.down.sql');
+const up010SqlPath = path.join(migrationsDir, '010_legal_amendments.sql');
+const down010SqlPath = path.join(migrationsDir, 'down', '010_legal_amendments.down.sql');
 
 const hasDb = !!process.env.DATABASE_URL && process.env.ELIB_RUN_DB_TESTS === '1';
 
-describe('Migration 009_legal_rag.sql — kiểm tra cấu trúc tĩnh', () => {
-  it('đánh số 009 nối tiếp ngay sau 008 và không để file .down.sql trong thư mục gốc migrations/', () => {
+describe('Migration 009_legal_rag.sql & 010_legal_amendments.sql — kiểm tra cấu trúc tĩnh', () => {
+  it('đánh số 009 -> 010 nối tiếp ngay sau 008 và không để file .down.sql trong thư mục gốc migrations/', () => {
     const sqlFiles = readdirSync(migrationsDir)
       .filter((f) => f.endsWith('.sql'))
       .sort();
     expect(sqlFiles).toContain('008_pdf_toc.sql');
     expect(sqlFiles).toContain('009_legal_rag.sql');
-    expect(sqlFiles.at(-1)).toBe('009_legal_rag.sql');
+    expect(sqlFiles).toContain('010_legal_amendments.sql');
+    expect(sqlFiles.at(-1)).toBe('010_legal_amendments.sql');
     expect(sqlFiles.some((f) => f.includes('.down.'))).toBe(false);
+  });
+
+  it('010_legal_amendments.sql và down khai báo bảng legal_amendments và cột phu_luc_khong_nap', () => {
+    const up010 = readFileSync(up010SqlPath, 'utf8');
+    expect(up010).toMatch(/CREATE TABLE IF NOT EXISTS legal_amendments/i);
+    expect(up010).toMatch(/source_chunk_key/i);
+    expect(up010).toMatch(/target_so_hieu/i);
+    expect(up010).toMatch(/'sua_doi', 'bo_sung', 'bai_bo', 'thay_the'/i);
+    expect(up010).toMatch(/'parsed', 'doc_level'/i);
+    expect(up010).toMatch(/ADD COLUMN IF NOT EXISTS phu_luc_khong_nap/i);
+
+    const down010 = readFileSync(down010SqlPath, 'utf8');
+    expect(down010).toMatch(/DROP TABLE IF EXISTS legal_amendments/i);
+    expect(down010).toMatch(/DROP COLUMN IF EXISTS phu_luc_khong_nap/i);
   });
 
   it('009_legal_rag.sql khai báo đủ extension, legal_unaccent IMMUTABLE, khóa uuid FK, cau_truc jsonb và 3 index chuẩn', () => {

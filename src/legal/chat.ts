@@ -7,6 +7,8 @@ import { validateClaim } from './ingest.js';
 import {
   retrieveLegal,
   type AvailableLegalDocSummary,
+  type ChunkAmendmentRef,
+  type ClarificationDocOption,
   type DirectRefResult,
   type RetrieveConfidence,
   type RetrievedLegalChunk,
@@ -78,7 +80,7 @@ export interface VerifiedCitation {
   quote: string;
 }
 
-export type GateBranch = 'a' | 'b' | 'c' | 'd';
+export type GateBranch = 'a' | 'b' | 'c' | 'd' | 'clarify';
 
 export interface RejectedCitationDetail {
   chunk: number;
@@ -118,10 +120,12 @@ export interface LegalChatResult {
   latencyMs: number;
   gateBranch: GateBranch;
   rejectedCitationsCount: number;
+  clarificationDocs?: ClarificationDocOption[];
   debug?: {
     direct: DirectRefResult;
     signals: RetrieveSignals;
     chunks: RetrievedLegalChunk[];
+    contextPrompt?: string;
     rejectedCitations?: RejectedCitationDetail[];
     llmRetryCount?: number;
     llmAttempts?: LlmAttemptMetric[];
@@ -187,12 +191,29 @@ export function normalizeQuoteForMatch(text: string): string {
     .trim();
 }
 
+function formatAmendmentSourceRef(ref: ChunkAmendmentRef): string {
+  const parts = [ref.source_so_hieu];
+  if (ref.source_dieu) parts.push(`Điều ${ref.source_dieu}`);
+  if (ref.source_khoan) parts.push(`Khoản ${ref.source_khoan}`);
+  return parts.join(' ');
+}
+
 export function buildLegalContextPrompt(chunks: RetrievedLegalChunk[]): string {
   return chunks
     .map((ch, idx) => {
       const n = idx + 1;
       const docName = ch.ten_van_ban ?? ch.ten_ngan ?? ch.so_hieu;
-      return `[#${n}] ${docName} (${ch.so_hieu}) — ${ch.heading_path}\n${ch.content}`;
+      const statusTags: string[] = [];
+      if (ch.repealed_by && ch.repealed_by.length > 0) {
+        const labels = Array.from(new Set(ch.repealed_by.map(formatAmendmentSourceRef)));
+        statusTags.push(`[ĐÃ BỊ BÃI BỎ bởi ${labels.join('; ')}]`);
+      }
+      if (ch.amended_by && ch.amended_by.length > 0) {
+        const labels = Array.from(new Set(ch.amended_by.map(formatAmendmentSourceRef)));
+        statusTags.push(`[ĐÃ BỊ SỬA ĐỔI bởi ${labels.join('; ')}]`);
+      }
+      const tagSuffix = statusTags.length > 0 ? ` ${statusTags.join(' ')}` : '';
+      return `[#${n}] ${docName} (${ch.so_hieu}) — ${ch.heading_path}${tagSuffix}\n${ch.content}`;
     })
     .join('\n\n---\n\n');
 }
@@ -270,6 +291,87 @@ export function buildRefusalAnswer(availableDocs: AvailableLegalDocSummary[] = [
     return `- ${d.so_hieu}${shortName ? ` (${shortName})` : ''}`;
   });
   return `${base}\n\nDanh sách văn bản hiện có:\n${lines.join('\n')}`;
+}
+
+/** Template cố định khi nhiều văn bản cùng có Điều/Khoản được hỏi mà câu hỏi không nêu tên văn bản (KHÔNG gọi LLM). */
+export function buildClarificationAnswer(
+  direct: DirectRefResult,
+  docs: ClarificationDocOption[]
+): string {
+  const refParts: string[] = [];
+  if (direct.diem) refParts.push(`Điểm ${direct.diem}`);
+  if (direct.khoan) refParts.push(`Khoản ${direct.khoan}`);
+  refParts.push(`Điều ${direct.dieu ?? '?'}`);
+  const refLabel = refParts.join(' ');
+
+  const lines = docs.map((d) => {
+    const name = d.ten_ngan || d.ten_van_ban;
+    const dieuTitle = d.dieu_ten ? `. ${d.dieu_ten}` : '';
+    return `- ${d.so_hieu}${name ? ` (${name})` : ''} — Điều ${d.dieu_so}${dieuTitle}`;
+  });
+
+  return (
+    `Tham chiếu ${refLabel} tồn tại ở nhiều văn bản hiện có:\n` +
+    `${lines.join('\n')}\n\n` +
+    'Vui lòng cho biết bạn muốn tra cứu theo văn bản nào (nêu rõ số hiệu hoặc tên văn bản).'
+  );
+}
+
+/**
+ * Rút gọn danh sách mô tả `phu_luc_khong_nap` thành nhãn ngắn gọn cho cảnh báo & ghi chú cuối câu trả lời.
+ * Ví dụ: ["Phụ lục I (...)", "Phụ lục II (...)"] -> { shortList: "I, II", displayPhrase: "Phụ lục I, II" }
+ */
+export function summarizeUnloadedAppendices(entries: string[]): {
+  warningList: string;
+  notePhrase: string;
+} {
+  const plIds: string[] = [];
+  const otherLabels: string[] = [];
+
+  for (const raw of entries) {
+    const trimmed = raw.normalize('NFC').trim();
+    if (!trimmed) continue;
+    const m = /^Phụ\s+lục\s+([IVXLCDM0-9]+(?:\s*[–\-]\s*[IVXLCDM0-9]+)?)/iu.exec(trimmed);
+    if (m) {
+      const id = m[1].replace(/\s+/g, '');
+      if (!plIds.includes(id)) plIds.push(id);
+    } else {
+      const short = trimmed.split(/[(:—]/)[0].trim();
+      if (short && !otherLabels.includes(short)) otherLabels.push(short);
+    }
+  }
+
+  // Sắp xếp ổn định nếu có các nhóm La Mã
+  if (plIds.length > 0 && otherLabels.length === 0) {
+    const joined = plIds.join(', ');
+    return { warningList: `Phụ lục ${joined}`, notePhrase: `các Phụ lục ${joined}` };
+  }
+  const combined = [...plIds.map((id) => `Phụ lục ${id}`), ...otherLabels].join(', ');
+  return { warningList: combined, notePhrase: `các Phụ lục (${combined})` };
+}
+
+export function collectUnloadedAppendixNotes(
+  availableDocs: AvailableLegalDocSummary[],
+  filterSoHieu?: Set<string>
+): { warnings: string[]; noteLines: string[] } {
+  const warnings: string[] = [];
+  const noteLines: string[] = [];
+  const seen = new Set<string>();
+
+  for (const doc of availableDocs) {
+    const list = doc.phu_luc_khong_nap ?? [];
+    if (list.length === 0) continue;
+    if (filterSoHieu && !filterSoHieu.has(doc.so_hieu)) continue;
+    if (seen.has(doc.so_hieu)) continue;
+    seen.add(doc.so_hieu);
+
+    const { warningList, notePhrase } = summarizeUnloadedAppendices(list);
+    if (!warningList) continue;
+    warnings.push(`phu_luc_chua_nap:${doc.so_hieu}:${warningList}`);
+    noteLines.push(`Lưu ý: ${notePhrase} của ${doc.so_hieu} chưa được nạp.`);
+  }
+
+  return { warnings, noteLines };
 }
 
 // --- 3. Kiểm tra trích dẫn sau khi LLM sinh (BẮT BUỘC trong code) ---
@@ -764,15 +866,22 @@ export async function chatLegal(
   let rejectedDetails: RejectedCitationDetail[] = [];
   let llmRetryCount = 0;
   let llmAttempts: LlmAttemptMetric[] = [];
+  let contextPromptSent: string | undefined;
+  let isRefusal = false;
 
   // --- CỔNG QUYẾT ĐỊNH ---
-  if (signals.status === 'reference_not_found') {
+  if (signals.status === 'can_lam_ro') {
+    // Nhánh làm rõ: nhiều văn bản cùng có Điều/Khoản nhưng người dùng không nêu tên VB -> KHÔNG gọi LLM
+    gateBranch = 'clarify';
+    answer = buildClarificationAnswer(direct, retrieved.clarificationDocs ?? []);
+  } else if (signals.status === 'reference_not_found') {
     // Nhánh (a): tham chiếu Điều/Khoản/Điểm không tồn tại -> template cố định, KHÔNG gọi LLM
     gateBranch = 'a';
     answer = buildReferenceNotFoundAnswer(direct, chunks);
   } else if (signals.confidence === 'low' || chunks.length === 0) {
     // Nhánh (b): độ khớp thấp hoặc không có chunk -> từ chối kèm danh sách văn bản, KHÔNG gọi LLM
     gateBranch = 'b';
+    isRefusal = true;
     answer = buildRefusalAnswer(availableDocs);
   } else {
     // Nhánh (c): 'medium' -> thêm cảnh báo do_khop_thap và gọi LLM; Nhánh (d): 'high' -> gọi LLM bình thường
@@ -784,6 +893,7 @@ export async function chatLegal(
     }
 
     const systemPrompt = loadLegalSystemPrompt();
+    contextPromptSent = buildLegalContextPrompt(chunks);
     const userPrompt = buildUserPrompt(cleanQuestion, chunks);
     const temperature = resolveTemperature(env);
 
@@ -808,15 +918,43 @@ export async function chatLegal(
     if (llmRes.output.insufficient) {
       warnings.push('llm_khong_du_thong_tin');
       citations = [];
+      isRefusal = true;
       answer = buildRefusalAnswer(availableDocs);
     } else if (check.verified.length === 0) {
       // insufficient=false nhưng không còn citation hợp lệ nào -> trả như nhánh (b)
       warnings.push('khong_con_trich_dan_hop_le');
       citations = [];
+      isRefusal = true;
       answer = buildRefusalAnswer(availableDocs);
     } else {
       citations = check.verified;
       answer = llmRes.output.answer.trim();
+
+      // Cảnh báo sửa đổi / bãi bỏ đối với các quy định trong ngữ cảnh đã sử dụng (L2.7 mục 1d)
+      const amendedDocs = new Set<string>();
+      const repealedDocs = new Set<string>();
+      for (const ch of chunks) {
+        if (ch.amended_by && ch.amended_by.length > 0) amendedDocs.add(ch.so_hieu);
+        if (ch.repealed_by && ch.repealed_by.length > 0) repealedDocs.add(ch.so_hieu);
+      }
+      for (const sh of amendedDocs) warnings.push(`quy_dinh_da_bi_sua_doi:${sh}`);
+      for (const sh of repealedDocs) warnings.push(`quy_dinh_da_bi_bai_bo:${sh}`);
+    }
+  }
+
+  // Cảnh báo Phụ lục chưa nạp (L2.7 mục 5): gắn khi câu trả lời có chunk từ VB đó hoặc khi từ chối
+  if (isRefusal) {
+    const plInfo = collectUnloadedAppendixNotes(availableDocs);
+    warnings.push(...plInfo.warnings);
+    if (plInfo.noteLines.length > 0) {
+      answer = `${answer}\n\n${plInfo.noteLines.join('\n')}`;
+    }
+  } else if (citations.length > 0) {
+    const presentSoHieus = new Set(chunks.map((c) => c.so_hieu));
+    const plInfo = collectUnloadedAppendixNotes(availableDocs, presentSoHieus);
+    warnings.push(...plInfo.warnings);
+    if (plInfo.noteLines.length > 0) {
+      answer = `${answer}\n\n${plInfo.noteLines.join('\n')}`;
     }
   }
 
@@ -864,6 +1002,7 @@ export async function chatLegal(
     latencyMs,
     gateBranch,
     rejectedCitationsCount: rejectedDetails.length,
+    ...(retrieved.clarificationDocs ? { clarificationDocs: retrieved.clarificationDocs } : {}),
   };
 
   if (includeDebug) {
@@ -871,6 +1010,7 @@ export async function chatLegal(
       direct,
       signals,
       chunks,
+      ...(contextPromptSent ? { contextPrompt: contextPromptSent } : {}),
       ...(rejectedDetails.length > 0 ? { rejectedCitations: rejectedDetails } : {}),
       llmRetryCount,
       llmAttempts,
