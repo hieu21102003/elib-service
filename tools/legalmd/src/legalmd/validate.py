@@ -31,6 +31,12 @@ from legalmd.classify import (
     parse_article_num,
 )
 from legalmd.extract_docx import ConversionWarning, ParagraphBlock, TableBlock, extract_docx
+from legalmd.extract_pdf import (
+    PdfExtractionError,
+    extract_pdf,
+    extract_text_pypdfium2,
+    probe_pdf,
+)
 from legalmd.render_md import VALID_TRANG_THAI
 
 # Official Vietnamese legal point sequence (Decree 30/2020/NĐ-CP)
@@ -466,7 +472,7 @@ def _check_clause_and_point_sequences(body: str) -> tuple[CheckResult, CheckResu
         ):
             continue
 
-        m_cl = re.match(r"^(\d+[a-zđ]?)\.\s+", line)
+        m_cl = re.match(r"^(\d+[a-zđ]?)\.(?:\[\d+\])?\s+", line)
         if m_cl:
             flush_points()
             c_num = m_cl.group(1)
@@ -475,7 +481,7 @@ def _check_clause_and_point_sequences(body: str) -> tuple[CheckResult, CheckResu
             current_clause_label = c_num
             continue
 
-        m_pt = re.match(r"^([a-zđ])\)\s+", line)
+        m_pt = re.match(r"^([a-zđ])\)(?:\[\d+\])?\s+", line)
         if m_pt:
             points_in_scope.append((m_pt.group(1), line_no))
 
@@ -783,8 +789,8 @@ def _extract_md_khoan_numbers_by_article(body: str) -> tuple[dict[str, list[str]
     in_appendix = False
     in_html_table = False
 
-    re_direct_khoan = re.compile(r"^(\d+[a-zđ]?)\.\s+")
-    re_quote_khoan = re.compile(r"^>\s*(?:[“\"])?(\d+[a-zđ]?)\.\s+")
+    re_direct_khoan = re.compile(r"^(\d+[a-zđ]?)\.(?:\[\d+\])?\s+")
+    re_quote_khoan = re.compile(r"^>\s*(?:[“\"])?(\d+[a-zđ]?)\.(?:\[\d+\])?\s+")
 
     for raw_line in body.splitlines():
         s = raw_line.strip()
@@ -1038,8 +1044,13 @@ def _strip_markdown_for_preservation(body: str, so_hieu: str) -> str:
             i += 1
             continue
 
-        # Skip H1 (generated from metadata) and synthetic H2 "## Căn cứ ban hành"
-        if s.startswith("# ") or s == "## Căn cứ ban hành":
+        # Skip H1 (generated from metadata) and synthetic H2 preamble headings
+        if s.startswith("# ") or s in ("## Căn cứ ban hành", "## Văn bản hợp nhất – nguồn sửa đổi"):
+            i += 1
+            continue
+
+        # Skip PDF table-review HTML comment markers
+        if s.startswith("<!-- bang-can-ra-soat"):
             i += 1
             continue
 
@@ -1198,6 +1209,267 @@ def _check_content_preservation(
     )
 
 
+def _check_footnote_integrity(body: str, so_hieu: str) -> CheckResult:
+    """Verify 1-to-1 matching between inline [n] footnote references and 'Chú thích: [n] ...'."""
+    suffix = f"[{so_hieu}]"
+    refs: list[str] = []
+    defs: list[str] = []
+    re_ref = re.compile(r"\[(\d{1,3})\]")
+    re_def = re.compile(r"^Chú\s+thích\s*:\s*\[(\d{1,3})\]")
+
+    for raw_line in body.splitlines():
+        s = raw_line.strip()
+        if not s or s.startswith("Ngữ cảnh:") or s.startswith("<!--"):
+            continue
+        m_def = re_def.match(s)
+        if m_def:
+            defs.append(m_def.group(1))
+            continue
+        if s.startswith("Chú thích:"):
+            continue
+        # Remove [so_hieu] suffix from headings before scanning inline [n]
+        scan_line = s[:-len(suffix)] if s.endswith(suffix) else s
+        for m in re_ref.finditer(scan_line):
+            refs.append(m.group(1))
+
+    ref_set = set(refs)
+    def_set = set(defs)
+    missing_defs = sorted(ref_set - def_set, key=lambda x: int(x))
+    orphan_defs = sorted(def_set - ref_set, key=lambda x: int(x))
+
+    if missing_defs or orphan_defs:
+        return CheckResult(
+            "footnote_integrity",
+            "WARN",
+            f"Footnote mismatch: missing definitions={missing_defs}, orphan footnotes={orphan_defs}",
+            {
+                "referenced_count": len(ref_set),
+                "defined_count": len(def_set),
+                "missing_definitions": missing_defs,
+                "orphan_footnotes": orphan_defs,
+            },
+        )
+    return CheckResult(
+        "footnote_integrity",
+        "PASS",
+        f"All {len(ref_set)} footnote reference(s) match their 'Chú thích: [n]' definitions",
+        {"referenced_count": len(ref_set), "defined_count": len(def_set)},
+    )
+
+
+def _independent_count_articles_from_raw_text(
+    page_texts: list[str],
+    allowed_article_gaps: Any = None,
+) -> list[str]:
+    """Independently count Điều headings from raw second-extractor per-page text (pypdfium2)."""
+    allowed_set = normalize_allowed_gaps(allowed_article_gaps)
+    found: list[str] = []
+    prev: tuple[int, str] | None = None
+    in_quote = False
+    quote_style = "curly"
+    quote_depth = 0
+    pending_quote = False
+    quote_opened_on_page = -1
+
+    pat_art = re.compile(r"^Điều\s+(\d+[a-zđ]?)(?:(\.|:|–|-)(?!\d)\s*(.*)|\s*)$")
+    pat_ref = re.compile(r"^(?:của\s+|quy\s+định|áp\s+dụng|nêu\s+tại|tại\s+)")
+    pat_app = re.compile(r"^PHỤ\s+LỤC(?:\s+(?:[IVXLCDM]+|\d+|[A-Z]))?(?:\s*[\.:–-].*|\s*)$", re.IGNORECASE)
+    pat_trigger = re.compile(r"như\s+sau\s*:\s*$", re.IGNORECASE)
+
+    for page_idx, page_text in enumerate(page_texts):
+        for raw_line in page_text.splitlines():
+            txt = normalize_unicode(raw_line)
+            if not txt:
+                continue
+
+            if in_quote:
+                # If a quote opened at bottom of an earlier page (e.g. a cross-page footnote quote),
+                # do not let it swallow a real top-level sequential Điều N. at the top of a new page!
+                if page_idx > quote_opened_on_page and not txt.startswith(("“", '"')):
+                    m_chk = pat_art.match(txt)
+                    if m_chk and m_chk.group(2) in (".", ":") and not pat_ref.match((m_chk.group(3) or "").strip()):
+                        cand_p = parse_article_num(m_chk.group(1))
+                        prog_chk = classify_article_progression(prev, cand_p)
+                        if prog_chk == "sequential" or (
+                            prog_chk == "gap"
+                            and all(x in allowed_set for x in missing_articles_between(prev, cand_p))
+                        ):
+                            in_quote = False
+                            quote_depth = 0
+                if in_quote:
+                    if quote_style == "curly":
+                        quote_depth += txt.count("“") - txt.count("”")
+                        if quote_depth <= 0:
+                            in_quote = False
+                            quote_depth = 0
+                    else:
+                        quote_depth = (quote_depth + txt.count('"')) % 2
+                        if quote_depth == 0:
+                            in_quote = False
+                    continue
+
+            if pending_quote:
+                pending_quote = False
+                if txt.startswith("“"):
+                    quote_style = "curly"
+                    quote_depth = txt.count("“") - txt.count("”")
+                    in_quote = quote_depth > 0
+                    quote_opened_on_page = page_idx
+                    continue
+                if txt.startswith('"'):
+                    quote_style = "straight"
+                    quote_depth = txt.count('"') % 2
+                    in_quote = quote_depth > 0
+                    quote_opened_on_page = page_idx
+                    continue
+
+            if found and pat_app.match(txt) and len(txt) <= 180 and txt.startswith("PHỤ LỤC"):
+                return found
+
+            m = pat_art.match(txt)
+            if m:
+                num_str = m.group(1)
+                punct = m.group(2)
+                rest = (m.group(3) or "").strip()
+                if not pat_ref.match(rest) and punct in (".", ":") and len(txt) <= 260:
+                    parsed = parse_article_num(num_str)
+                    prog = classify_article_progression(prev, parsed)
+                    if prog == "sequential":
+                        found.append(num_str)
+                        prev = parsed
+                    elif prog == "gap":
+                        missing = missing_articles_between(prev, parsed)
+                        if missing and all(x in allowed_set for x in missing):
+                            found.append(num_str)
+                            prev = parsed
+
+            if pat_trigger.search(txt):
+                pending_quote = True
+
+    return found
+
+
+def _check_pdf_content_preservation(
+    body: str,
+    so_hieu: str,
+    pypdfium_raw_text: str,
+    dropped_texts: list[str],
+    dropped_stats: dict[str, int],
+    cleaned_blocks: list[Any],
+    threshold: float = 0.99,
+) -> tuple[CheckResult, dict[str, Any]]:
+    """Compare rendered Markdown against independent pypdfium2 extraction minus explicitly logged dropped lines."""
+    pdfium_tokens = _tokenize_for_preservation(pypdfium_raw_text)
+    dropped_tokens = _tokenize_for_preservation("\n".join(dropped_texts))
+    md_stripped = _strip_markdown_for_preservation(body, so_hieu)
+    md_tokens = _tokenize_for_preservation(md_stripped)
+
+    # Subtract dropped boilerplate/header/footer/signature tokens from pypdfium2 multiset
+    expected_counts = Counter(pdfium_tokens) - Counter(dropped_tokens)
+
+    # Account for SPEC-required GFM unmerged cell repetitions so precision isn't penalized
+    for blk in cleaned_blocks:
+        if isinstance(blk, TableBlock) and not blk.table.is_complex and blk.table.has_merges:
+            grid_toks = _tokenize_for_preservation(
+                " ".join(c for row in blk.table.grid for c in row if c)
+            )
+            raw_toks = _tokenize_for_preservation(blk.table.raw_text)
+            extra_unmerge = Counter(grid_toks) - Counter(raw_toks)
+            expected_counts += extra_unmerge
+
+    md_counts = Counter(md_tokens)
+    total_expected = sum(expected_counts.values())
+    total_md = sum(md_counts.values())
+    matched = sum((expected_counts & md_counts).values())
+
+    recall = matched / total_expected if total_expected else 1.0
+    precision = matched / total_md if total_md else 1.0
+    f1 = (2 * recall * precision / (recall + precision)) if (recall + precision) > 0 else 0.0
+    score = min(recall, precision)
+
+    missing_sample = list((expected_counts - md_counts).elements())[:25]
+    extra_sample = list((md_counts - expected_counts).elements())[:25]
+
+    metrics = {
+        "extractor": "pypdfium2",
+        "recall": round(recall, 5),
+        "precision": round(precision, 5),
+        "f1": round(f1, 5),
+        "min_ratio": round(score, 5),
+        "threshold": threshold,
+        "pdfium_raw_words": len(pdfium_tokens),
+        "subtracted_words": len(dropped_tokens),
+        "expected_words": total_expected,
+        "md_words": total_md,
+        "matched_words": matched,
+        "subtracted_by_category": dropped_stats,
+        "subtracted_sample": dropped_texts[:20],
+        "missing_sample": missing_sample,
+        "extra_sample": extra_sample,
+    }
+
+    if score < threshold:
+        return (
+            CheckResult(
+                "pdf_content_preservation",
+                "FAIL",
+                f"PDF content preservation vs pypdfium2 is {score:.2%} < {threshold:.0%} (recall={recall:.2%}, precision={precision:.2%})",
+                metrics,
+            ),
+            metrics,
+        )
+    return (
+        CheckResult(
+            "pdf_content_preservation",
+            "PASS",
+            f"PDF content preservation vs pypdfium2 passed: recall={recall:.2%}, precision={precision:.2%} (threshold >= {threshold:.0%})",
+            metrics,
+        ),
+        metrics,
+    )
+
+
+def _check_pdf_outline_match(md_articles: list[str], outline: list[dict[str, Any]]) -> CheckResult:
+    """Compare Điều list from PDF outline/bookmarks (if present) against Markdown."""
+    if not outline:
+        return CheckResult(
+            "pdf_outline_match",
+            "INFO",
+            "PDF has no outline/bookmarks; skipped outline cross-check",
+            {"outline_count": 0},
+        )
+    outline_articles: list[str] = []
+    for item in outline:
+        m = re.match(r"^Điều\s+(\d+[a-zđ]?)\b", item.get("title", "").strip())
+        if m:
+            outline_articles.append(m.group(1))
+    if not outline_articles:
+        return CheckResult(
+            "pdf_outline_match",
+            "INFO",
+            f"PDF outline has {len(outline)} entries but no 'Điều' bookmarks",
+            {"outline_count": len(outline)},
+        )
+    if outline_articles != md_articles:
+        return CheckResult(
+            "pdf_outline_match",
+            "WARN",
+            f"PDF outline Điều list ({len(outline_articles)}) differs from Markdown ({len(md_articles)})",
+            {
+                "outline_articles": outline_articles,
+                "md_articles": md_articles,
+                "only_in_outline": [x for x in outline_articles if x not in md_articles],
+                "only_in_md": [x for x in md_articles if x not in outline_articles],
+            },
+        )
+    return CheckResult(
+        "pdf_outline_match",
+        "PASS",
+        f"PDF outline Điều list matches Markdown ({len(outline_articles)} articles)",
+        {"count": len(outline_articles)},
+    )
+
+
 def validate_markdown(
     md_path: str | Path,
     docx_path: str | Path | None = None,
@@ -1205,10 +1477,12 @@ def validate_markdown(
     chars_per_token: float = 3.5,
     preservation_threshold: float = 0.99,
     allowed_article_gaps: Any = None,
+    source_path: str | Path | None = None,
 ) -> ValidationReport:
-    """Validate a rendered legal Markdown file (optionally cross-checking against source .docx)."""
+    """Validate a rendered legal Markdown file (cross-checking against source .docx or .pdf)."""
     md_file = Path(md_path)
     md_text = md_file.read_text(encoding="utf-8")
+    src_file = Path(source_path) if source_path is not None else (Path(docx_path) if docx_path is not None else None)
 
     fm, body, fm_err = parse_frontmatter(md_text)
     so_hieu = str(fm.get("so_hieu", "")).strip() if isinstance(fm, dict) else md_file.stem
@@ -1266,106 +1540,258 @@ def validate_markdown(
     md_tables = _count_md_logical_tables(body)
     metrics["md_table_count"] = md_tables
 
-    # 9. Cross-checks against source .docx if available
+    # 8b. Footnote reference/definition 1-to-1 integrity
+    checks.append(_check_footnote_integrity(body, so_hieu))
+
+    # 9. Cross-checks against source .docx or .pdf if available
     conv_warnings: list[ConversionWarning] = []
-    if docx_path is not None and Path(docx_path).exists():
-        extracted = extract_docx(docx_path)
-        cleaned_blocks, _ = clean_blocks(extracted.blocks, extracted.header_footer_texts)
-        classified_blocks, cls_warnings = classify_blocks(
-            cleaned_blocks, allowed_article_gaps=allowed_article_gaps
-        )
-        conv_warnings = list(extracted.warnings) + list(cls_warnings)
-
-        # Independent article count match
-        docx_articles = _independent_count_docx_articles(
-            cleaned_blocks, allowed_article_gaps=allowed_article_gaps
-        )
-        metrics["docx_article_count"] = len(docx_articles)
-        if len(md_articles) != len(docx_articles):
-            checks.append(
-                CheckResult(
-                    "article_count_match",
-                    "FAIL",
-                    f"Article count mismatch: md={len(md_articles)} vs docx(independent regex)={len(docx_articles)}",
-                    {"md_articles": md_articles, "docx_articles": docx_articles},
+    if src_file is not None and src_file.exists():
+        ext = src_file.suffix.lower()
+        if ext == ".pdf":
+            probe = probe_pdf(src_file)
+            metrics["source_type"] = "pdf"
+            metrics["pdf_num_pages"] = probe["num_pages"]
+            if probe["fail_code"] == "can_ocr_hoac_loi_font":
+                checks.append(
+                    CheckResult(
+                        "pdf_quality_check",
+                        "FAIL",
+                        "can_ocr_hoac_loi_font: " + "; ".join(probe["fail_reasons"]),
+                        {"fail_code": "can_ocr_hoac_loi_font", "probe": probe},
+                    )
                 )
-            )
+            else:
+                if probe["suspected_garbled_ocr_pages"]:
+                    checks.append(
+                        CheckResult(
+                            "pdf_quality_check",
+                            "FAIL",
+                            (
+                                f"garbled_ocr_page: page(s) {probe['suspected_garbled_ocr_pages']} contain scanned "
+                                f"broken ASCII OCR text (0% Vietnamese diacritics); requires OCR or DOCX source"
+                            ),
+                            {
+                                "garbled_ocr_pages": probe["suspected_garbled_ocr_pages"],
+                                "suspected_scan_pages": probe["suspected_scan_pages"],
+                            },
+                        )
+                    )
+                else:
+                    checks.append(
+                        CheckResult(
+                            "pdf_quality_check",
+                            "PASS",
+                            f"PDF quality probe OK ({probe['num_pages']} pages, valid_viet={probe['valid_vietnamese_ratio']:.2%})",
+                        )
+                    )
+
+                extracted = extract_pdf(src_file)
+                cleaned_blocks, dropped_clean = clean_blocks(
+                    extracted.blocks, extracted.header_footer_texts
+                )
+                classified_blocks, cls_warnings = classify_blocks(
+                    cleaned_blocks, allowed_article_gaps=allowed_article_gaps
+                )
+                conv_warnings = list(extracted.warnings) + list(cls_warnings)
+
+                # Merge dropped texts & stats from both extract_pdf and clean_blocks
+                all_dropped_texts = list(extracted.dropped_texts)
+                merged_dropped_stats = dict(extracted.dropped_line_stats)
+                for d in dropped_clean:
+                    reason = d.get("reason", "clean_dropped")
+                    merged_dropped_stats[reason] = merged_dropped_stats.get(reason, 0) + 1
+                    ft = d.get("full_text") or d.get("text")
+                    if ft:
+                        all_dropped_texts.append(str(ft))
+                metrics["dropped_line_stats"] = merged_dropped_stats
+
+                # Independent second extractor (pypdfium2)
+                pdfium_raw, pdfium_pages, outline = extract_text_pypdfium2(src_file)
+
+                # Independent article count on pypdfium2 raw text
+                pdfium_articles = _independent_count_articles_from_raw_text(
+                    pdfium_pages, allowed_article_gaps=allowed_article_gaps
+                )
+                metrics["source_article_count"] = len(pdfium_articles)
+                metrics["docx_article_count"] = len(pdfium_articles)
+                if len(md_articles) != len(pdfium_articles):
+                    checks.append(
+                        CheckResult(
+                            "article_count_match",
+                            "FAIL",
+                            f"Article count mismatch: md={len(md_articles)} vs pypdfium2(independent regex)={len(pdfium_articles)}",
+                            {"md_articles": md_articles, "pypdfium2_articles": pdfium_articles},
+                        )
+                    )
+                else:
+                    checks.append(
+                        CheckResult(
+                            "article_count_match",
+                            "PASS",
+                            f"Article count matches independent pypdfium2 regex ({len(md_articles)} articles)",
+                            {"count": len(md_articles)},
+                        )
+                    )
+
+                # Khoản numbers preserved
+                checks.append(_check_khoan_numbers_preserved(body, classified_blocks))
+
+                # Table count match
+                metrics["source_total_tables"] = extracted.total_tables
+                metrics["source_boilerplate_tables"] = extracted.boilerplate_tables
+                metrics["source_content_tables"] = extracted.content_tables
+                if md_tables != extracted.content_tables:
+                    checks.append(
+                        CheckResult(
+                            "table_count_match",
+                            "FAIL",
+                            f"Table count mismatch: md={md_tables} vs pdf_content={extracted.content_tables}",
+                            {"md_tables": md_tables, "pdf_content_tables": extracted.content_tables},
+                        )
+                    )
+                else:
+                    checks.append(
+                        CheckResult(
+                            "table_count_match",
+                            "PASS",
+                            f"Table count matches PDF ({md_tables} content tables; {extracted.boilerplate_tables} boilerplate skipped)",
+                            {"md_tables": md_tables, "pdf_content_tables": extracted.content_tables},
+                        )
+                    )
+
+                # PDF content preservation against pypdfium2 >= 99%
+                pdf_pres_chk, pdf_pres_metrics = _check_pdf_content_preservation(
+                    body,
+                    so_hieu,
+                    pdfium_raw,
+                    all_dropped_texts,
+                    merged_dropped_stats,
+                    cleaned_blocks,
+                    threshold=preservation_threshold,
+                )
+                checks.append(pdf_pres_chk)
+                metrics["content_preservation"] = pdf_pres_metrics
+
+                # PDF outline cross-check
+                checks.append(_check_pdf_outline_match(md_articles, outline))
+
+                # Conversion warnings (excluding unclosed_quote_mode and garbled_ocr_page which is already FAIL above)
+                non_quote_warns = [
+                    w for w in conv_warnings if w.code not in ("unclosed_quote_mode", "garbled_ocr_page")
+                ]
+                if non_quote_warns:
+                    checks.append(
+                        CheckResult(
+                            "conversion_warnings",
+                            "WARN",
+                            f"{len(non_quote_warns)} conversion warning(s) emitted from PDF extraction/classification",
+                            {"warnings": [w.to_dict() for w in non_quote_warns]},
+                        )
+                    )
+                else:
+                    checks.append(
+                        CheckResult("conversion_warnings", "PASS", "No extraction or classification warnings")
+                    )
         else:
-            checks.append(
-                CheckResult(
-                    "article_count_match",
-                    "PASS",
-                    f"Article count matches source docx ({len(md_articles)} articles)",
-                    {"count": len(md_articles)},
-                )
+            # DOCX cross-check
+            metrics["source_type"] = "docx"
+            extracted = extract_docx(src_file)
+            cleaned_blocks, _ = clean_blocks(extracted.blocks, extracted.header_footer_texts)
+            classified_blocks, cls_warnings = classify_blocks(
+                cleaned_blocks, allowed_article_gaps=allowed_article_gaps
             )
+            conv_warnings = list(extracted.warnings) + list(cls_warnings)
 
-        # Khoản numbers preserved verbatim ("N. " at start of line) per article
-        checks.append(_check_khoan_numbers_preserved(body, classified_blocks))
-
-        # Table count match
-        metrics["docx_total_tables"] = extracted.total_tables
-        metrics["docx_boilerplate_tables"] = extracted.boilerplate_tables
-        metrics["docx_content_tables"] = extracted.content_tables
-        if md_tables != extracted.content_tables:
-            checks.append(
-                CheckResult(
-                    "table_count_match",
-                    "FAIL",
-                    f"Table count mismatch: md={md_tables} vs docx_content={extracted.content_tables} (boilerplate={extracted.boilerplate_tables})",
-                    {
-                        "md_tables": md_tables,
-                        "docx_content_tables": extracted.content_tables,
-                        "docx_boilerplate_tables": extracted.boilerplate_tables,
-                    },
+            # Independent article count match
+            docx_articles = _independent_count_docx_articles(
+                cleaned_blocks, allowed_article_gaps=allowed_article_gaps
+            )
+            metrics["docx_article_count"] = len(docx_articles)
+            if len(md_articles) != len(docx_articles):
+                checks.append(
+                    CheckResult(
+                        "article_count_match",
+                        "FAIL",
+                        f"Article count mismatch: md={len(md_articles)} vs docx(independent regex)={len(docx_articles)}",
+                        {"md_articles": md_articles, "docx_articles": docx_articles},
+                    )
                 )
-            )
-        else:
-            checks.append(
-                CheckResult(
-                    "table_count_match",
-                    "PASS",
-                    f"Table count matches source docx ({md_tables} content tables; {extracted.boilerplate_tables} boilerplate skipped)",
-                    {
-                        "md_tables": md_tables,
-                        "docx_content_tables": extracted.content_tables,
-                        "docx_boilerplate_tables": extracted.boilerplate_tables,
-                    },
+            else:
+                checks.append(
+                    CheckResult(
+                        "article_count_match",
+                        "PASS",
+                        f"Article count matches source docx ({len(md_articles)} articles)",
+                        {"count": len(md_articles)},
+                    )
                 )
-            )
 
-        # Content preservation >= 99%
-        pres_check, pres_metrics = _check_content_preservation(
-            body, so_hieu, cleaned_blocks, threshold=preservation_threshold
-        )
-        checks.append(pres_check)
-        metrics["content_preservation"] = pres_metrics
+            # Khoản numbers preserved verbatim ("N. " at start of line) per article
+            checks.append(_check_khoan_numbers_preserved(body, classified_blocks))
 
-        # Unresolved numbering / conversion warnings
-        non_quote_warns = [w for w in conv_warnings if w.code != "unclosed_quote_mode"]
-        if non_quote_warns:
-            checks.append(
-                CheckResult(
-                    "conversion_warnings",
-                    "WARN",
-                    f"{len(non_quote_warns)} conversion warning(s) emitted from docx extraction/classification",
-                    {"warnings": [w.to_dict() for w in non_quote_warns]},
+            # Table count match
+            metrics["docx_total_tables"] = extracted.total_tables
+            metrics["docx_boilerplate_tables"] = extracted.boilerplate_tables
+            metrics["docx_content_tables"] = extracted.content_tables
+            if md_tables != extracted.content_tables:
+                checks.append(
+                    CheckResult(
+                        "table_count_match",
+                        "FAIL",
+                        f"Table count mismatch: md={md_tables} vs docx_content={extracted.content_tables} (boilerplate={extracted.boilerplate_tables})",
+                        {
+                            "md_tables": md_tables,
+                            "docx_content_tables": extracted.content_tables,
+                            "docx_boilerplate_tables": extracted.boilerplate_tables,
+                        },
+                    )
                 )
+            else:
+                checks.append(
+                    CheckResult(
+                        "table_count_match",
+                        "PASS",
+                        f"Table count matches source docx ({md_tables} content tables; {extracted.boilerplate_tables} boilerplate skipped)",
+                        {
+                            "md_tables": md_tables,
+                            "docx_content_tables": extracted.content_tables,
+                            "docx_boilerplate_tables": extracted.boilerplate_tables,
+                        },
+                    )
+                )
+
+            # Content preservation >= 99%
+            pres_check, pres_metrics = _check_content_preservation(
+                body, so_hieu, cleaned_blocks, threshold=preservation_threshold
             )
-        else:
-            checks.append(
-                CheckResult("conversion_warnings", "PASS", "No unresolved numbering or extraction warnings")
-            )
+            checks.append(pres_check)
+            metrics["content_preservation"] = pres_metrics
+
+            # Unresolved numbering / conversion warnings
+            non_quote_warns = [w for w in conv_warnings if w.code != "unclosed_quote_mode"]
+            if non_quote_warns:
+                checks.append(
+                    CheckResult(
+                        "conversion_warnings",
+                        "WARN",
+                        f"{len(non_quote_warns)} conversion warning(s) emitted from docx extraction/classification",
+                        {"warnings": [w.to_dict() for w in non_quote_warns]},
+                    )
+                )
+            else:
+                checks.append(
+                    CheckResult("conversion_warnings", "PASS", "No unresolved numbering or extraction warnings")
+                )
     else:
         checks.append(
             CheckResult(
                 "docx_cross_check",
                 "WARN",
-                "Source .docx not provided or not found; skipped docx article count, table count, and content preservation checks",
+                "Source .docx/.pdf not provided or not found; skipped source article count, table count, and content preservation checks",
             )
         )
 
-    # 10. Quote mode integrity (also incorporates unclosed_quote_mode warnings from docx)
+    # 10. Quote mode integrity (also incorporates unclosed_quote_mode warnings from source)
     checks.append(_check_quote_mode_integrity(body, conv_warnings))
 
     failures = [c.to_dict() for c in checks if c.level == "FAIL"]
@@ -1375,7 +1801,7 @@ def validate_markdown(
     return ValidationReport(
         so_hieu=so_hieu,
         md_file=str(md_file),
-        docx_file=str(docx_path) if docx_path else None,
+        docx_file=str(src_file) if src_file else None,
         status=status,
         checks=checks,
         metrics=metrics,

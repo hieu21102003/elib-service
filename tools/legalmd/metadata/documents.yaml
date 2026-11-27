@@ -14,21 +14,23 @@
 #
 # Mẫu khai báo một văn bản thật (bỏ dấu # và điền thông tin từ nguồn chính thức):
 #
-# documents:
-#   - so_hieu: "<số hiệu văn bản>"
-#     loai_van_ban: "<Luật | Nghị định | Thông tư | ...>"
-#     ten_van_ban: "<Tên chính thức của văn bản>"
-#     co_quan_ban_hanh: "<Cơ quan ban hành>"
-#     ngay_ban_hanh: "YYYY-MM-DD"
-#     ngay_hieu_luc: "YYYY-MM-DD"
-#     trang_thai: "con_hieu_luc"
-#     sua_doi_van_ban: []
-#     nguon_url: "<URL nguồn chính thức>"
-#     bi_danh: []
-#     # Tùy chọn: tên file .docx trong data/raw/ nếu khác slug từ so_hieu
-#     # raw_file: "<ten-file>.docx"
-#     # Tùy chọn: danh sách số Điều được phép vắng (vd văn bản hợp nhất có Điều xóa hẳn số)
-#     # allowed_article_gaps: ["15"]
+documents:
+  - so_hieu: "95/2025/QH15"
+    ban_hop_nhat: "75/VBHN-VPQH"
+    file_nguon: "75-vbhn-vpqh.pdf"
+    loai_van_ban: "Luật"
+    ten_van_ban: "Luật Đường sắt"
+    co_quan_ban_hanh: "Quốc hội"
+    ngay_ban_hanh: 2025-06-27
+    ngay_hieu_luc: 2026-01-01
+    trang_thai: "con_hieu_luc"
+    sua_doi_van_ban: ["06/2017/QH14"]   # luật cũ bị thay thế
+    nguon_url: "https://vanban.chinhphu.vn/?pageid=27160&docid=217349"
+    bi_danh: ["Luật Đường sắt", "Luật đường sắt 2025"]
+    # Tùy chọn: tên file .docx trong data/raw/ nếu khác slug từ so_hieu
+    # raw_file: "<ten-file>.docx"
+    # Tùy chọn: danh sách số Điều được phép vắng (vd văn bản hợp nhất có Điều xóa hẳn số)
+    # allowed_article_gaps: ["15"]
 #
 # Mẫu mục fixture thử nghiệm (bước ingest PHẢI từ chối):
 #   - so_hieu: "TEST/0000/NĐ-CP"
@@ -37,5 +39,3 @@
 #     ten_van_ban: "Văn bản kiểm thử tổng hợp (không dùng cho ingest)"
 #     ngay_ban_hanh: "2026-01-01"
 #     trang_thai: "con_hieu_luc"
-
-documents: []

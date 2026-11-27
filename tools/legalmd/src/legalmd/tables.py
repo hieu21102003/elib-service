@@ -459,6 +459,110 @@ def parse_ooxml_table(
     )
 
 
+def build_parsed_table_from_matrix(
+    raw_matrix: list[list[str | None]],
+    table_index: int = 0,
+    max_gfm_cols: int = 12,
+    check_boilerplate: bool = True,
+) -> ParsedTable:
+    """Build a ParsedTable from a 2D cell matrix (e.g. from pdfplumber), unmerging None spanned cells."""
+    if not raw_matrix:
+        return ParsedTable(index=table_index)
+
+    num_rows = len(raw_matrix)
+    num_cols = max((len(r) for r in raw_matrix), default=0)
+    if num_cols == 0:
+        return ParsedTable(index=table_index)
+
+    # Normalize matrix width and clean strings
+    norm_matrix: list[list[str | None]] = []
+    for row in raw_matrix:
+        padded = list(row) + [None] * (num_cols - len(row))
+        norm_row: list[str | None] = []
+        for val in padded:
+            if val is None:
+                norm_row.append(None)
+            else:
+                norm_row.append(normalize_unicode(str(val)))
+        norm_matrix.append(norm_row)
+
+    # Detect merges (None cells in pdfplumber indicate horizontal/vertical merged spans)
+    has_merges = any(val is None for row in norm_matrix for val in row)
+    grid: list[list[str]] = [["" for _ in range(num_cols)] for _ in range(num_rows)]
+    cell_rows: list[list[TableCell]] = [[] for _ in range(num_rows)]
+    all_logical_texts: list[str] = []
+
+    for r_idx in range(num_rows):
+        for c_idx in range(num_cols):
+            val = norm_matrix[r_idx][c_idx]
+            if val is not None:
+                grid[r_idx][c_idx] = val
+                if val:
+                    all_logical_texts.append(val)
+                cell_rows[r_idx].append(
+                    TableCell(
+                        text=val,
+                        row_idx=r_idx,
+                        col_idx=c_idx,
+                        is_header=(r_idx == 0),
+                    )
+                )
+            else:
+                # Propagate merged value: prefer left horizontal neighbor in same row if non-empty,
+                # else top vertical neighbor (standard Word/pdfplumber merge layout).
+                # Note: if col 0 is None in row > 0, it's definitely a vertical merge from above!
+                if c_idx == 0 and r_idx > 0:
+                    fill_val = grid[r_idx - 1][c_idx]
+                elif r_idx > 0 and grid[r_idx - 1][c_idx] and (c_idx == 0 or norm_matrix[r_idx][c_idx - 1] is not None):
+                    # Heuristic: if cell above exists and left cell is a distinct non-empty col, check
+                    fill_val = grid[r_idx - 1][c_idx] if c_idx == 0 else grid[r_idx][c_idx - 1]
+                elif c_idx > 0 and grid[r_idx][c_idx - 1]:
+                    fill_val = grid[r_idx][c_idx - 1]
+                elif r_idx > 0 and grid[r_idx - 1][c_idx]:
+                    fill_val = grid[r_idx - 1][c_idx]
+                else:
+                    fill_val = ""
+                grid[r_idx][c_idx] = fill_val
+                cell_rows[r_idx].append(
+                    TableCell(
+                        text=fill_val,
+                        row_idx=r_idx,
+                        col_idx=c_idx,
+                        is_header=(r_idx == 0),
+                    )
+                )
+
+    complexity_reasons: list[str] = []
+    if num_cols > max_gfm_cols:
+        complexity_reasons.append(f"too_many_columns({num_cols}>{max_gfm_cols})")
+
+    is_bp = False
+    bp_reason: str | None = None
+    if check_boilerplate:
+        if is_boilerplate_header_table(all_logical_texts):
+            is_bp = True
+            bp_reason = "boilerplate_header_table"
+        elif is_boilerplate_signature_table(all_logical_texts):
+            is_bp = True
+            bp_reason = "boilerplate_signature_table"
+
+    return ParsedTable(
+        index=table_index,
+        rows=cell_rows,
+        grid=grid,
+        num_rows=num_rows,
+        num_cols=num_cols,
+        header_row_count=1 if num_rows > 0 else 0,
+        has_merges=has_merges,
+        has_nested_table=False,
+        is_complex=bool(complexity_reasons),
+        complexity_reasons=complexity_reasons,
+        is_boilerplate=is_bp,
+        boilerplate_reason=bp_reason,
+        raw_text="\n".join(all_logical_texts),
+    )
+
+
 def _escape_gfm_cell(text: str) -> str:
     if not text:
         return ""

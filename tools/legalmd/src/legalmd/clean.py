@@ -51,9 +51,13 @@ RE_PLACE_DATE_LINE = re.compile(
 )
 RE_SIGNATURE_START = re.compile(
     r"^(?:Nơi\s+nhận\s*:|"
+    r"XÁC\s+THỰC\s+VĂN\s+BẢN\s+HỢP\s+NHẤT.*|"
+    r"VĂN\s+PHÒNG\s+QUỐC\s+HỘI.*|"
+    r"VAN\s+PHONG\s+QUOC\s+H.*|"
     r"TM\.\s*(?:CHÍNH\s+PHỦ|ỦY\s+BAN|QUỐC\s+HỘI|BỘ|HỘI\s+ĐỒNG)|"
     r"KT\.\s*(?:THỦ\s+TƯỚNG|BỘ\s+TRƯỞNG|CHỦ\s+TỊCH)|"
     r"CHỦ\s+TỊCH\s+QUỐC\s+HỘI|"
+    r"CHỦ\s+NHIỆM|"
     r"THỦ\s+TƯỚNG|"
     r"PHÓ\s+THỦ\s+TƯỚNG|"
     r"BỘ\s+TRƯỞNG|"
@@ -63,12 +67,24 @@ RE_SIGNATURE_START = re.compile(
     r"\(Đã\s+ký(?:\s+và\s+đóng\s+dấu)?\))$",
     re.IGNORECASE,
 )
+RE_DIGITAL_SIGNATURE = re.compile(
+    r"(?:^Ký\s+bởi\s*:|^Người\s+ký\s*:|^Ngày\s+ký\s*:|^Thời\s+gian\s+ký\s*:|"
+    r"^Đơn\s+vị\s+ký\s*:|^Cơ\s+quan\s+ký\s*:|"
+    r"\bSignature\s+Valid\b|\bDigitally\s+signed\s+by\b|\bSigned\s+by\s*:|"
+    r"^Chữ\s+ký\s+số\b)",
+    re.IGNORECASE,
+)
 RE_APPENDIX_START = re.compile(
     r"^PHỤ\s+LỤC(?:\s+(?:[IVXLCDM]+|\d+|[A-Z]))?(?:\s*[\.:–-]?\s*.*)?$",
     re.IGNORECASE,
 )
+RE_CONSOLIDATED_INTRO = re.compile(
+    r"được\s+sửa\s+đổi,\s*bổ\s+sung\s+bởi\s*:",
+    re.IGNORECASE,
+)
 RE_PREAMBLE_OR_BODY_START = re.compile(
     r"^(?:Căn\s+cứ\s+|Theo\s+đề\s+nghị\s+của\s+|"
+    r"Quốc\s+hội\s+ban\s+hành\s+|Chính\s+phủ\s+ban\s+hành\s+|"
     r"Chương\s+(?:[IVXLCDM]+|\d+)\b|"
     r"Mục\s+(?:[IVXLCDM]+|\d+)\b|"
     r"Điều\s+1\b)",
@@ -249,6 +265,13 @@ def detect_repeating_short_lines(
     return {line for line, cnt in counts.items() if cnt >= min_repeats}
 
 
+def is_digital_signature_line(text: str) -> bool:
+    s = text.strip()
+    if not s:
+        return False
+    return bool(RE_DIGITAL_SIGNATURE.search(s)) and len(s) <= 180
+
+
 def is_top_boilerplate_line(text: str) -> bool:
     """Check if a line before the document body/preamble is part of the top header block."""
     s = text.strip()
@@ -275,13 +298,13 @@ def clean_blocks(
     ]
     repeated_short = detect_repeating_short_lines(para_texts)
 
-    # First pass: locate where main body / preamble starts (Căn cứ / Chương / Mục / Điều 1)
+    # First pass: locate where main body / preamble / consolidated intro starts
     first_body_idx: int | None = None
     for idx, blk in enumerate(blocks):
         if getattr(blk, "block_type", None) != "paragraph":
             continue
         txt = normalize_unicode(blk.text)
-        if RE_PREAMBLE_OR_BODY_START.match(txt):
+        if RE_PREAMBLE_OR_BODY_START.match(txt) or RE_CONSOLIDATED_INTRO.search(txt):
             first_body_idx = idx
             break
 
@@ -335,6 +358,20 @@ def clean_blocks(
                     "type": "paragraph",
                     "reason": "signature_block",
                     "text": txt[:80],
+                    "full_text": txt,
+                }
+            )
+            continue
+
+        # Digital signature stamp lines
+        if is_digital_signature_line(txt):
+            dropped.append(
+                {
+                    "index": blk.index,
+                    "type": "paragraph",
+                    "reason": "digital_signature",
+                    "text": txt[:80],
+                    "full_text": txt,
                 }
             )
             continue
@@ -347,6 +384,7 @@ def clean_blocks(
                     "type": "paragraph",
                     "reason": "section_header_footer",
                     "text": txt[:80],
+                    "full_text": txt,
                 }
             )
             continue
@@ -359,6 +397,7 @@ def clean_blocks(
                     "type": "paragraph",
                     "reason": "repeated_running_line",
                     "text": txt[:80],
+                    "full_text": txt,
                 }
             )
             continue
@@ -371,6 +410,7 @@ def clean_blocks(
                     "type": "paragraph",
                     "reason": "page_number_or_cong_bao",
                     "text": txt[:80],
+                    "full_text": txt,
                 }
             )
             continue
@@ -383,6 +423,7 @@ def clean_blocks(
                     "type": "paragraph",
                     "reason": "national_motto_or_separator",
                     "text": txt[:80],
+                    "full_text": txt,
                 }
             )
             continue
@@ -397,6 +438,7 @@ def clean_blocks(
                     "type": "paragraph",
                     "reason": "top_header_or_title",
                     "text": txt[:80],
+                    "full_text": txt,
                 }
             )
             continue
@@ -414,6 +456,7 @@ def clean_blocks(
                     "type": "paragraph",
                     "reason": "signature_block_start",
                     "text": txt[:80],
+                    "full_text": txt,
                 }
             )
             continue

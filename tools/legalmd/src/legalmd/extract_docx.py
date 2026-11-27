@@ -69,6 +69,11 @@ class ParagraphBlock:
     ilvl: int | None = None
     footnotes: list[FootnoteRef] = field(default_factory=list)
     is_footnote_style: bool = False
+    font_size: float | None = None
+    font_name: str = ""
+    page: int | None = None
+    page_end: int | None = None
+    bbox: tuple[float, float, float, float] | None = None
     block_type: str = "paragraph"
 
 
@@ -76,6 +81,8 @@ class ParagraphBlock:
 class TableBlock:
     index: int
     table: ParsedTable
+    page: int | None = None
+    bbox: tuple[float, float, float, float] | None = None
     block_type: str = "table"
 
 
@@ -89,6 +96,12 @@ class ExtractedDoc:
     boilerplate_tables: int = 0
     content_tables: int = 0
     detected_so_hieu: str | None = None
+    source_type: str = "docx"
+    dropped_line_stats: dict[str, int] = field(default_factory=dict)
+    dropped_texts: list[str] = field(default_factory=list)
+    probe_report: dict[str, Any] | None = None
+    footnote_pages: list[int] = field(default_factory=list)
+    appendix_pages: list[int] = field(default_factory=list)
 
 
 def _to_roman(num: int, upper: bool = True) -> str:

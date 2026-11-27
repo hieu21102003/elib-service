@@ -57,6 +57,8 @@ def build_frontmatter_dict(metadata: dict[str, Any]) -> dict[str, Any]:
         fm["co_quan_ban_hanh"] = normalize_unicode(str(metadata["co_quan_ban_hanh"]))
     if metadata.get("ngay_hieu_luc"):
         fm["ngay_hieu_luc"] = _format_date_str(metadata["ngay_hieu_luc"])
+    if metadata.get("ban_hop_nhat"):
+        fm["ban_hop_nhat"] = normalize_unicode(str(metadata["ban_hop_nhat"]))
     if "sua_doi_van_ban" in metadata and metadata["sua_doi_van_ban"] is not None:
         fm["sua_doi_van_ban"] = [normalize_unicode(str(x)) for x in metadata["sua_doi_van_ban"]]
     nguon = metadata.get("nguon") or metadata.get("nguon_url")
@@ -344,6 +346,16 @@ def render_markdown(
     # 2. H1 Title
     sections.append(f"# {loai} {so_hieu} — {ten}")
 
+    # 2b. Consolidated law sources (Văn bản hợp nhất – nguồn sửa đổi)
+    if tree.consolidated_sources:
+        cs_blocks = [(b.kind, _render_block(b, cfg)) for b in tree.consolidated_sources]
+        cs_body = _join_rendered_blocks(cs_blocks)
+        cs_parts = ["## Văn bản hợp nhất – nguồn sửa đổi", cs_body]
+        cs_fn = _render_footnotes(tree.consolidated_footnotes)
+        if cs_fn:
+            cs_parts.append(cs_fn)
+        sections.append("\n\n".join(p for p in cs_parts if p))
+
     # 3. Preamble / Căn cứ ban hành
     if tree.preamble:
         pre_blocks = [(b.kind, _render_block(b, cfg)) for b in tree.preamble]
@@ -371,6 +383,9 @@ def render_markdown(
             loose = _join_rendered_blocks([(b.kind, _render_block(b, cfg)) for b in sec.loose_blocks])
             if loose:
                 sections.append(loose)
+        sec_fn = _render_footnotes(sec.footnotes)
+        if sec_fn:
+            sections.append(sec_fn)
         for art in sec.articles:
             sections.append(_render_article(art, loai, so_hieu, cfg))
 
@@ -385,6 +400,9 @@ def render_markdown(
                 loose = _join_rendered_blocks([(b.kind, _render_block(b, cfg)) for b in item.loose_blocks])
                 if loose:
                     sections.append(loose)
+            chap_fn = _render_footnotes(item.footnotes)
+            if chap_fn:
+                sections.append(chap_fn)
             for sub in item.items:
                 if isinstance(sub, SectionNode):
                     render_section_node(sub)

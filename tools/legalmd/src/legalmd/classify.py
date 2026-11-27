@@ -13,6 +13,7 @@ from legalmd.tables import ParsedTable
 
 
 class BlockKind(str, Enum):
+    CONSOLIDATED_SOURCE = "consolidated_source"
     PREAMBLE = "preamble"
     CHAPTER = "chapter"
     SECTION = "section"
@@ -122,14 +123,19 @@ RE_APPENDIX = re.compile(
     r"^PHỤ\s+LỤC(?:\s+([IVXLCDM]+|\d+|[A-Z]))?(?:\s*[\.:–-]\s*(.*)|\s*)$",
     re.IGNORECASE,
 )
-RE_CLAUSE = re.compile(r"^(\d+[a-zđ]?)\.\s+(.+)$", re.DOTALL)
-RE_POINT = re.compile(r"^([a-zđ])\)\s+(.+)$", re.DOTALL)
+RE_CLAUSE = re.compile(r"^(\d+[a-zđ]?)\.(?:\[\d+\])?\s+(.+)$", re.DOTALL)
+RE_POINT = re.compile(r"^([a-zđ])\)(?:\[\d+\])?\s+(.+)$", re.DOTALL)
 RE_BULLET = re.compile(r"^(?:[-–—•▪◦●+])\s+(.+)$", re.DOTALL)
 RE_FOOTNOTE_INLINE = re.compile(r"^(?:Chú\s+thích|Ghi\s+chú)\s*:\s*(.+)$", re.IGNORECASE | re.DOTALL)
 RE_QUOTE_TRIGGER = re.compile(r"như\s+sau\s*:\s*$", re.IGNORECASE)
 RE_QUOTE_INLINE_SPLIT = re.compile(
     r"^(.*?như\s+sau\s*:)\s*([“\"].*)$",
     re.IGNORECASE | re.DOTALL,
+)
+RE_CONSOLIDATED_INTRO = re.compile(r"được\s+sửa\s+đổi,\s*bổ\s+sung\s+bởi\s*:", re.IGNORECASE)
+RE_PREAMBLE_START = re.compile(
+    r"^(?:Căn\s+cứ\s+|Theo\s+đề\s+nghị\s+của\s+|Quốc\s+hội\s+ban\s+hành\s+|Chính\s+phủ\s+ban\s+hành\s+|Bộ\s+trưởng\s+.*ban\s+hành\s+)",
+    re.IGNORECASE,
 )
 
 
@@ -142,6 +148,8 @@ class ClassifiedBlock:
     title: str = ""
     table: ParsedTable | None = None
     footnotes: list[FootnoteRef] = field(default_factory=list)
+    page: int | None = None
+    page_end: int | None = None
     meta: dict[str, Any] = field(default_factory=dict)
 
 
@@ -299,6 +307,7 @@ def classify_blocks(
     seen_structure = False  # True once Chương / Mục / Điều starts
     seen_article = False
     in_appendix = False
+    in_consolidated_sources = False
     prev_article_num: tuple[int, str] | None = None
 
     # Quote mode state
@@ -321,6 +330,8 @@ def classify_blocks(
                     kind=BlockKind.TABLE,
                     index=blk.index,
                     table=blk.table,
+                    page=blk.page,
+                    page_end=blk.page,
                 )
             )
             i += 1
@@ -356,6 +367,8 @@ def classify_blocks(
                         text=txt,
                         index=blk.index,
                         footnotes=list(blk.footnotes),
+                        page=blk.page,
+                        page_end=blk.page_end or blk.page,
                     )
                 )
                 quote_depth, closed = _update_quote_state(txt, quote_style, quote_depth)
@@ -377,6 +390,8 @@ def classify_blocks(
                         text=txt,
                         index=blk.index,
                         footnotes=list(blk.footnotes),
+                        page=blk.page,
+                        page_end=blk.page_end or blk.page,
                     )
                 )
                 quote_depth, closed = _update_quote_state(txt, quote_style, 0)
@@ -391,12 +406,19 @@ def classify_blocks(
             seen_structure = True
             app_num = (m_app.group(1) or "").strip()
             app_title = (m_app.group(2) or "").strip()
-            # Merge 2-line appendix title
-            if not app_title and i + 1 < n and isinstance(blocks[i + 1], ParagraphBlock):
-                nxt = blocks[i + 1]
-                if _looks_like_continuation_title(nxt):
-                    app_title = normalize_unicode(nxt.text)
-                    i += 1
+            app_fns = list(blk.footnotes)
+            # Merge 2+ line appendix title
+            if not app_title:
+                title_parts: list[str] = []
+                while i + 1 < n and isinstance(blocks[i + 1], ParagraphBlock):
+                    nxt = blocks[i + 1]
+                    if _looks_like_continuation_title(nxt):
+                        title_parts.append(normalize_unicode(nxt.text))
+                        app_fns.extend(nxt.footnotes)
+                        i += 1
+                    else:
+                        break
+                app_title = " ".join(title_parts).strip()
             result.append(
                 ClassifiedBlock(
                     kind=BlockKind.APPENDIX,
@@ -404,7 +426,9 @@ def classify_blocks(
                     index=blk.index,
                     num=app_num,
                     title=app_title,
-                    footnotes=list(blk.footnotes),
+                    footnotes=app_fns,
+                    page=blk.page,
+                    page_end=blk.page_end or blk.page,
                 )
             )
             i += 1
@@ -412,11 +436,12 @@ def classify_blocks(
 
         # 4. If inside Appendix, don't detect Chương/Mục/Điều headings
         if in_appendix:
-            result.append(
-                _classify_regular_paragraph(
-                    txt, blk.index, list(blk.footnotes), in_appendix=True, is_footnote_style=blk.is_footnote_style
-                )
+            cblk = _classify_regular_paragraph(
+                txt, blk.index, list(blk.footnotes), in_appendix=True, is_footnote_style=blk.is_footnote_style
             )
+            cblk.page = blk.page
+            cblk.page_end = blk.page_end or blk.page
+            result.append(cblk)
             i += 1
             continue
 
@@ -425,14 +450,21 @@ def classify_blocks(
         if m_chap and len(txt) <= 220:
             chap_num = m_chap.group(1).strip()
             chap_title = (m_chap.group(2) or m_chap.group(3) or "").strip()
+            chap_fns = list(blk.footnotes)
             # Avoid false match on prose like "Chương II quy định về..."
             if not chap_title or blk.is_bold or blk.alignment == "center" or chap_title == chap_title.upper() or re.match(r"^Chương\s+[IVXLCDM\d]+\s*[\.:–-]", txt, re.IGNORECASE):
                 seen_structure = True
-                if not chap_title and i + 1 < n and isinstance(blocks[i + 1], ParagraphBlock):
-                    nxt = blocks[i + 1]
-                    if _looks_like_continuation_title(nxt):
-                        chap_title = normalize_unicode(nxt.text)
-                        i += 1
+                if not chap_title:
+                    title_parts = []
+                    while i + 1 < n and isinstance(blocks[i + 1], ParagraphBlock):
+                        nxt = blocks[i + 1]
+                        if _looks_like_continuation_title(nxt):
+                            title_parts.append(normalize_unicode(nxt.text))
+                            chap_fns.extend(nxt.footnotes)
+                            i += 1
+                        else:
+                            break
+                    chap_title = " ".join(title_parts).strip()
                 result.append(
                     ClassifiedBlock(
                         kind=BlockKind.CHAPTER,
@@ -440,7 +472,9 @@ def classify_blocks(
                         index=blk.index,
                         num=chap_num,
                         title=chap_title,
-                        footnotes=list(blk.footnotes),
+                        footnotes=chap_fns,
+                        page=blk.page,
+                        page_end=blk.page_end or blk.page,
                     )
                 )
                 i += 1
@@ -451,13 +485,20 @@ def classify_blocks(
         if m_sec and len(txt) <= 220:
             sec_num = m_sec.group(1).strip()
             sec_title = (m_sec.group(2) or m_sec.group(3) or "").strip()
+            sec_fns = list(blk.footnotes)
             if not sec_title or blk.is_bold or blk.alignment == "center" or re.match(r"^Mục\s+[IVXLCDM\d]+\s*[\.:–-]", txt, re.IGNORECASE):
                 seen_structure = True
-                if not sec_title and i + 1 < n and isinstance(blocks[i + 1], ParagraphBlock):
-                    nxt = blocks[i + 1]
-                    if _looks_like_continuation_title(nxt):
-                        sec_title = normalize_unicode(nxt.text)
-                        i += 1
+                if not sec_title:
+                    title_parts = []
+                    while i + 1 < n and isinstance(blocks[i + 1], ParagraphBlock):
+                        nxt = blocks[i + 1]
+                        if _looks_like_continuation_title(nxt):
+                            title_parts.append(normalize_unicode(nxt.text))
+                            sec_fns.extend(nxt.footnotes)
+                            i += 1
+                        else:
+                            break
+                    sec_title = " ".join(title_parts).strip()
                 result.append(
                     ClassifiedBlock(
                         kind=BlockKind.SECTION,
@@ -465,7 +506,9 @@ def classify_blocks(
                         index=blk.index,
                         num=sec_num,
                         title=sec_title,
-                        footnotes=list(blk.footnotes),
+                        footnotes=sec_fns,
+                        page=blk.page,
+                        page_end=blk.page_end or blk.page,
                     )
                 )
                 i += 1
@@ -521,6 +564,8 @@ def classify_blocks(
                         num=art_num_str,
                         title=art_title,
                         footnotes=list(blk.footnotes) if not inline_body else [],
+                        page=blk.page,
+                        page_end=blk.page_end or blk.page,
                     )
                 )
                 if inline_body:
@@ -529,9 +574,10 @@ def classify_blocks(
                     if m_inl_q:
                         lead = m_inl_q.group(1).strip()
                         qpart = m_inl_q.group(2).strip()
-                        result.append(
-                            _classify_regular_paragraph(lead, blk.index, [], False, False)
-                        )
+                        lead_blk = _classify_regular_paragraph(lead, blk.index, [], False, False)
+                        lead_blk.page = blk.page
+                        lead_blk.page_end = blk.page_end or blk.page
+                        result.append(lead_blk)
                         quote_style = "curly" if qpart.startswith("“") else "straight"
                         quote_start_idx = blk.index
                         result.append(
@@ -540,29 +586,43 @@ def classify_blocks(
                                 text=qpart,
                                 index=blk.index,
                                 footnotes=list(blk.footnotes),
+                                page=blk.page,
+                                page_end=blk.page_end or blk.page,
                             )
                         )
                         quote_depth, closed = _update_quote_state(qpart, quote_style, 0)
                         in_quote = not closed
                     else:
-                        result.append(
-                            _classify_regular_paragraph(
-                                inline_body, blk.index, list(blk.footnotes), False, False
-                            )
+                        ib_blk = _classify_regular_paragraph(
+                            inline_body, blk.index, list(blk.footnotes), False, False
                         )
+                        ib_blk.page = blk.page
+                        ib_blk.page_end = blk.page_end or blk.page
+                        result.append(ib_blk)
                         if RE_QUOTE_TRIGGER.search(inline_body):
                             pending_quote = True
                 i += 1
                 continue
 
-        # 8. Preamble before first Chapter/Section/Article
+        # 8. Consolidated sources / Preamble before first Chapter/Section/Article
         if not seen_structure:
+            if RE_CONSOLIDATED_INTRO.search(txt):
+                in_consolidated_sources = True
+            elif in_consolidated_sources and RE_PREAMBLE_START.match(txt):
+                in_consolidated_sources = False
+            blk_kind = (
+                BlockKind.CONSOLIDATED_SOURCE
+                if in_consolidated_sources
+                else BlockKind.PREAMBLE
+            )
             result.append(
                 ClassifiedBlock(
-                    kind=BlockKind.PREAMBLE,
+                    kind=blk_kind,
                     text=txt,
                     index=blk.index,
                     footnotes=list(blk.footnotes),
+                    page=blk.page,
+                    page_end=blk.page_end or blk.page,
                 )
             )
             i += 1
@@ -573,9 +633,10 @@ def classify_blocks(
         if m_inline_q:
             lead = m_inline_q.group(1).strip()
             qpart = m_inline_q.group(2).strip()
-            result.append(
-                _classify_regular_paragraph(lead, blk.index, [], False, False)
-            )
+            lead_blk = _classify_regular_paragraph(lead, blk.index, [], False, False)
+            lead_blk.page = blk.page
+            lead_blk.page_end = blk.page_end or blk.page
+            result.append(lead_blk)
             quote_style = "curly" if qpart.startswith("“") else "straight"
             quote_start_idx = blk.index
             result.append(
@@ -584,6 +645,8 @@ def classify_blocks(
                     text=qpart,
                     index=blk.index,
                     footnotes=list(blk.footnotes),
+                    page=blk.page,
+                    page_end=blk.page_end or blk.page,
                 )
             )
             quote_depth, closed = _update_quote_state(qpart, quote_style, 0)
@@ -599,6 +662,8 @@ def classify_blocks(
             in_appendix=False,
             is_footnote_style=blk.is_footnote_style,
         )
+        cblk.page = blk.page
+        cblk.page_end = blk.page_end or blk.page
         result.append(cblk)
         if RE_QUOTE_TRIGGER.search(txt):
             pending_quote = True

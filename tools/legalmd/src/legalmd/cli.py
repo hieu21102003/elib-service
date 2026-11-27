@@ -1,10 +1,11 @@
-"""Command-line interface for legalmd (convert, validate, review)."""
+"""Command-line interface for legalmd (probe, convert, validate, review)."""
 
 from __future__ import annotations
 
 import argparse
 import glob
 import html
+import json
 import random
 import re
 import sys
@@ -15,7 +16,13 @@ import yaml
 
 from legalmd.clean import clean_blocks, normalize_unicode, so_hieu_to_slug
 from legalmd.classify import classify_blocks
-from legalmd.extract_docx import extract_docx
+from legalmd.extract_docx import ExtractedDoc, extract_docx
+from legalmd.extract_pdf import (
+    PdfExtractionError,
+    extract_pdf,
+    probe_pdf,
+    render_pdf_page_png,
+)
 from legalmd.render_md import RenderConfig, render_markdown
 from legalmd.tables import _render_html_table_single, render_table_markdown
 from legalmd.tree import ArticleNode, ClauseNode, DocumentTree, PointNode, build_tree
@@ -37,12 +44,12 @@ def load_metadata_entries(meta_path: str | Path) -> list[dict[str, Any]]:
 
 
 def match_metadata(
-    docx_path: Path,
+    source_path: Path,
     entries: list[dict[str, Any]],
     detected_so_hieu: str | None = None,
     override_so_hieu: str | None = None,
 ) -> dict[str, Any] | None:
-    """Find matching metadata entry for a .docx file."""
+    """Find matching metadata entry for a .docx or .pdf file."""
     if override_so_hieu:
         ov_norm = normalize_unicode(override_so_hieu).lower()
         ov_slug = so_hieu_to_slug(override_so_hieu).lower()
@@ -52,59 +59,33 @@ def match_metadata(
                 return e
         return None
 
-    fname_lower = docx_path.name.lower()
-    stem_lower = docx_path.stem.lower()
+    fname_lower = source_path.name.lower()
+    stem_lower = source_path.stem.lower()
 
-    # 1. Explicit raw_file / file match
+    # 1. Explicit file_nguon / raw_file / file match
     for e in entries:
-        rf = e.get("raw_file") or e.get("file")
-        if rf and Path(str(rf)).name.lower() == fname_lower:
-            return e
+        for key in ("file_nguon", "raw_file", "file"):
+            rf = e.get(key)
+            if rf and Path(str(rf)).name.lower() == fname_lower:
+                return e
 
-    # 2. Slug match against filename stem
+    # 2. Slug match against filename stem (check so_hieu and ban_hop_nhat)
     for e in entries:
-        sh = str(e.get("so_hieu", ""))
-        if sh and so_hieu_to_slug(sh).lower() == stem_lower:
-            return e
+        for key in ("so_hieu", "ban_hop_nhat"):
+            sh = str(e.get(key, "") or "")
+            if sh and so_hieu_to_slug(sh).lower() == stem_lower:
+                return e
 
     # 3. Detected so_hieu inside document text
     if detected_so_hieu:
         det_norm = normalize_unicode(detected_so_hieu).lower()
         det_slug = so_hieu_to_slug(detected_so_hieu).lower()
         for e in entries:
-            sh = normalize_unicode(str(e.get("so_hieu", "")))
-            if sh.lower() == det_norm or so_hieu_to_slug(sh).lower() == det_slug:
-                return e
+            for key in ("so_hieu", "ban_hop_nhat"):
+                sh = normalize_unicode(str(e.get(key, "") or ""))
+                if sh and (sh.lower() == det_norm or so_hieu_to_slug(sh).lower() == det_slug):
+                    return e
 
-    return None
-
-
-def find_docx_for_so_hieu(
-    so_hieu: str,
-    raw_dir: Path | None,
-    meta_entries: list[dict[str, Any]] | None = None,
-) -> Path | None:
-    if raw_dir is None or not raw_dir.exists():
-        return None
-    slug = so_hieu_to_slug(so_hieu)
-
-    # 1. Check metadata raw_file
-    for e in (meta_entries or []):
-        sh = str(e.get("so_hieu", ""))
-        if sh and (sh == so_hieu or so_hieu_to_slug(sh).lower() == slug.lower()):
-            rf = e.get("raw_file") or e.get("file")
-            if rf:
-                cand = raw_dir / Path(str(rf)).name
-                if cand.exists():
-                    return cand
-
-    # 2. Direct slug.docx match (case-insensitive)
-    direct = raw_dir / f"{slug}.docx"
-    if direct.exists():
-        return direct
-    for p in raw_dir.glob("*.docx"):
-        if p.stem.lower() == slug.lower():
-            return p
     return None
 
 
@@ -117,23 +98,96 @@ def _find_meta_entry_for_so_hieu(
     slug = so_hieu_to_slug(so_hieu).lower()
     norm = normalize_unicode(so_hieu).lower()
     for e in meta_entries:
-        sh = normalize_unicode(str(e.get("so_hieu", "")))
-        if sh and (sh.lower() == norm or so_hieu_to_slug(sh).lower() == slug):
-            return e
+        for key in ("so_hieu", "ban_hop_nhat"):
+            sh = normalize_unicode(str(e.get(key, "") or ""))
+            if sh and (sh.lower() == norm or so_hieu_to_slug(sh).lower() == slug):
+                return e
     return None
 
 
-def convert_single_docx(
-    docx_path: Path,
+def find_source_for_so_hieu(
+    so_hieu: str,
+    raw_dir: Path | None,
+    meta_entries: list[dict[str, Any]] | None = None,
+) -> tuple[Path | None, str | None]:
+    """Find matching .docx or .pdf in raw_dir for so_hieu; prioritizes .docx if both exist.
+
+    Returns (source_path, note_or_none).
+    """
+    if raw_dir is None or not raw_dir.exists():
+        return None, None
+    slug = so_hieu_to_slug(so_hieu)
+
+    docx_cand: Path | None = None
+    pdf_cand: Path | None = None
+
+    meta_entry = _find_meta_entry_for_so_hieu(so_hieu, meta_entries)
+    if meta_entry:
+        for key in ("file_nguon", "raw_file", "file"):
+            rf = meta_entry.get(key)
+            if rf:
+                cand = raw_dir / Path(str(rf)).name
+                if cand.exists():
+                    if cand.suffix.lower() == ".docx" and docx_cand is None:
+                        docx_cand = cand
+                    elif cand.suffix.lower() == ".pdf" and pdf_cand is None:
+                        pdf_cand = cand
+
+    # Slug-based lookup for .docx and .pdf
+    for ext in (".docx", ".pdf"):
+        direct = raw_dir / f"{slug}{ext}"
+        found: Path | None = direct if direct.exists() else None
+        if found is None:
+            for p in raw_dir.glob(f"*{ext}"):
+                if p.stem.lower() == slug.lower():
+                    found = p
+                    break
+        if found is not None:
+            if ext == ".docx" and docx_cand is None:
+                docx_cand = found
+            elif ext == ".pdf" and pdf_cand is None:
+                pdf_cand = found
+
+    if docx_cand and pdf_cand:
+        note = f"Both .docx ({docx_cand.name}) and .pdf ({pdf_cand.name}) exist for {so_hieu}; prioritizing .docx"
+        return docx_cand, note
+    if docx_cand:
+        return docx_cand, None
+    if pdf_cand:
+        return pdf_cand, None
+    return None, None
+
+
+def find_docx_for_so_hieu(
+    so_hieu: str,
+    raw_dir: Path | None,
+    meta_entries: list[dict[str, Any]] | None = None,
+) -> Path | None:
+    """Backwards-compatible helper returning source file (.docx preferred, else .pdf)."""
+    src, _ = find_source_for_so_hieu(so_hieu, raw_dir, meta_entries)
+    return src
+
+
+def extract_document(source_path: Path) -> ExtractedDoc:
+    ext = source_path.suffix.lower()
+    if ext == ".pdf":
+        return extract_pdf(source_path)
+    if ext == ".docx":
+        return extract_docx(source_path)
+    raise ValueError(f"Unsupported input file extension '{ext}' (expected .docx or .pdf)")
+
+
+def convert_single_source(
+    source_path: Path,
     meta_entries: list[dict[str, Any]],
     out_dir: Path,
     config: RenderConfig,
     override_so_hieu: str | None = None,
-) -> tuple[Path, dict[str, Any], list[Any]]:
-    """Run full convert pipeline on a single .docx file."""
-    extracted = extract_docx(docx_path)
+) -> tuple[Path, dict[str, Any], list[Any], ExtractedDoc]:
+    """Run full convert pipeline on a single .docx or .pdf file."""
+    extracted = extract_document(source_path)
     meta = match_metadata(
-        docx_path,
+        source_path,
         meta_entries,
         detected_so_hieu=extracted.detected_so_hieu,
         override_so_hieu=override_so_hieu,
@@ -141,11 +195,15 @@ def convert_single_docx(
     if meta is None:
         avail = [e.get("so_hieu") for e in meta_entries]
         raise ValueError(
-            f"No metadata match in documents.yaml for '{docx_path.name}' "
+            f"No metadata match in documents.yaml for '{source_path.name}' "
             f"(detected so_hieu={extracted.detected_so_hieu!r}). Available: {avail}"
         )
 
-    cleaned_blocks, _ = clean_blocks(extracted.blocks, extracted.header_footer_texts)
+    cleaned_blocks, dropped_clean = clean_blocks(extracted.blocks, extracted.header_footer_texts)
+    for d in dropped_clean:
+        reason = d.get("reason", "clean_dropped")
+        extracted.dropped_line_stats[reason] = extracted.dropped_line_stats.get(reason, 0) + 1
+
     classified, cls_warnings = classify_blocks(
         cleaned_blocks, allowed_article_gaps=meta.get("allowed_article_gaps")
     )
@@ -158,7 +216,21 @@ def convert_single_docx(
     out_path.write_text(md_text, encoding="utf-8")
 
     all_warnings = list(extracted.warnings) + list(cls_warnings)
-    return out_path, meta, all_warnings
+    return out_path, meta, all_warnings, extracted
+
+
+# Backwards-compatible alias
+def convert_single_docx(
+    docx_path: Path,
+    meta_entries: list[dict[str, Any]],
+    out_dir: Path,
+    config: RenderConfig,
+    override_so_hieu: str | None = None,
+) -> tuple[Path, dict[str, Any], list[Any]]:
+    out_path, meta, warnings, _ = convert_single_source(
+        docx_path, meta_entries, out_dir, config, override_so_hieu
+    )
+    return out_path, meta, warnings
 
 
 def _expand_input_files(raw_args: list[str]) -> list[Path]:
@@ -172,11 +244,57 @@ def _expand_input_files(raw_args: list[str]) -> list[Path]:
     return paths
 
 
+def cmd_probe(args: argparse.Namespace) -> int:
+    pdf_path = Path(args.file)
+    if not pdf_path.exists():
+        print(f"ERROR: File not found: {pdf_path}", file=sys.stderr)
+        return 1
+
+    report = probe_pdf(pdf_path, scan_char_threshold=args.scan_threshold)
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"=== legalmd probe: {report['file']} ===")
+        print(f"Status:                  {report['status']}" + (f" ({report['fail_code']})" if report["fail_code"] else ""))
+        print(f"Pages:                   {report['num_pages']}")
+        print(f"Has text layer:          {report['has_text_layer']} (total non-ws chars: {report['total_non_ws_chars']})")
+        print(f"Valid Vietnamese ratio:  {report['valid_vietnamese_ratio']:.2%} (diacritic/alpha: {report['viet_diacritic_letter_ratio']:.2%})")
+        print(f"U+FFFD count:            {report['replacement_char_count']}")
+        print(f"(cid:...) count:         {report['cid_pattern_count']}")
+        print(f"PUA char count:          {report['pua_char_count']}")
+        print(f"Diacritic encoding:      {report['diacritic_encoding']} (precomposed={report['precomposed_viet_count']}, combining={report['combining_mark_count']})")
+        print(f"Suspected scan pages:    {report['suspected_scan_pages']} (< {args.scan_threshold} chars)")
+        print(f"Garbled OCR pages:       {report['suspected_garbled_ocr_pages']}")
+        print(f"Outline / bookmarks:     {report['has_outline']} ({report['outline_count']} entries)")
+        print(f"Embedded fonts ({len(report['embedded_fonts'])}): {', '.join(report['embedded_fonts'])}")
+        print("Per-page chars:")
+        for p in report["per_page_chars"]:
+            flags: list[str] = []
+            if p["suspected_scan"]:
+                flags.append("SUSPECTED_SCAN")
+            if p["suspected_garbled_ocr"]:
+                flags.append("GARBLED_OCR")
+            flag_str = f" [{' '.join(flags)}]" if flags else ""
+            print(
+                f"  Page {p['page']:2d}: {p['chars']:4d} chars (raw={p['raw_chars']:4d}, "
+                f"viet_diac={p['viet_diac_ratio']:.1%}, imgs={p['images']}){flag_str}"
+            )
+        if report["fail_reasons"]:
+            print("Fail reasons:")
+            for r in report["fail_reasons"]:
+                print(f"  - {r}")
+        print("--- First 20 lines of Page 1 ---")
+        for idx, line in enumerate(report["first_20_lines_page_1"], start=1):
+            print(f"{idx:2d}: {line}")
+
+    return 1 if report["fail_code"] == "can_ocr_hoac_loi_font" else 0
+
+
 def cmd_convert(args: argparse.Namespace) -> int:
     entries = load_metadata_entries(args.meta)
     input_files = _expand_input_files(args.files)
     if not input_files:
-        print("ERROR: No input .docx files found.", file=sys.stderr)
+        print("ERROR: No input .docx/.pdf files found.", file=sys.stderr)
         return 1
 
     if args.so_hieu and len(input_files) > 1:
@@ -190,14 +308,38 @@ def cmd_convert(args: argparse.Namespace) -> int:
     )
     out_dir = Path(args.out)
 
-    exit_code = 0
+    # Deduplicate when both .docx and .pdf are passed for the same so_hieu (prefer .docx)
+    by_so_hieu: dict[str, list[Path]] = {}
+    unmatched_pre: list[Path] = []
     for fpath in input_files:
         if not fpath.exists():
             print(f"ERROR: File not found: {fpath}", file=sys.stderr)
-            exit_code = 1
-            continue
+            return 1
+        meta_pre = match_metadata(fpath, entries, override_so_hieu=args.so_hieu)
+        if meta_pre is not None:
+            sh = str(meta_pre["so_hieu"])
+            by_so_hieu.setdefault(sh, []).append(fpath)
+        else:
+            unmatched_pre.append(fpath)
+
+    selected_files: list[Path] = []
+    for sh, fpaths in by_so_hieu.items():
+        docx_list = [p for p in fpaths if p.suffix.lower() == ".docx"]
+        pdf_list = [p for p in fpaths if p.suffix.lower() == ".pdf"]
+        if docx_list and pdf_list:
+            print(
+                f"[INFO] Both .docx ({docx_list[0].name}) and .pdf ({pdf_list[0].name}) provided "
+                f"for {sh}; prioritizing .docx"
+            )
+            selected_files.append(docx_list[0])
+        else:
+            selected_files.extend(fpaths)
+    selected_files.extend(unmatched_pre)
+
+    exit_code = 0
+    for fpath in selected_files:
         try:
-            out_path, meta, warnings = convert_single_docx(
+            out_path, meta, warnings, extracted = convert_single_source(
                 fpath,
                 entries,
                 out_dir,
@@ -206,10 +348,16 @@ def cmd_convert(args: argparse.Namespace) -> int:
             )
             print(
                 f"[OK] {fpath.name} -> {out_path} "
-                f"(so_hieu={meta['so_hieu']}, warnings={len(warnings)})"
+                f"(so_hieu={meta['so_hieu']}, source={extracted.source_type}, warnings={len(warnings)})"
             )
+            if extracted.dropped_line_stats:
+                stats_str = ", ".join(f"{k}={v}" for k, v in sorted(extracted.dropped_line_stats.items()))
+                print(f"  [DROPPED] {stats_str}")
             for w in warnings:
                 print(f"  [WARN:{w.code}] {w.location}: {w.message}")
+        except PdfExtractionError as exc:
+            print(f"[FAIL:{exc.code}] {fpath}: {exc}", file=sys.stderr)
+            exit_code = 1
         except Exception as exc:
             print(f"[ERROR] {fpath}: {exc}", file=sys.stderr)
             exit_code = 1
@@ -238,31 +386,34 @@ def cmd_validate(args: argparse.Namespace) -> int:
         md_text = md_file.read_text(encoding="utf-8")
         fm, _, _ = parse_frontmatter(md_text)
         so_hieu = str(fm.get("so_hieu", md_file.stem)) if isinstance(fm, dict) else md_file.stem
-        docx_path = find_docx_for_so_hieu(so_hieu, raw_dir, meta_entries)
+        source_path, priority_note = find_source_for_so_hieu(so_hieu, raw_dir, meta_entries)
         meta_entry = _find_meta_entry_for_so_hieu(so_hieu, meta_entries)
         allowed_gaps = meta_entry.get("allowed_article_gaps") if meta_entry else None
 
         report = validate_markdown(
             md_file,
-            docx_path=docx_path,
+            source_path=source_path,
             max_tokens=args.max_tokens,
             chars_per_token=args.chars_per_token,
             allowed_article_gaps=allowed_gaps,
         )
+        if priority_note:
+            report.metrics["source_priority_note"] = priority_note
         slug = so_hieu_to_slug(report.so_hieu) if report.so_hieu else md_file.stem
         report_path = report.save_json(report_dir / f"{slug}.json")
 
         pres = report.metrics.get("content_preservation", {})
-        pres_str = (
-            f"pres={pres['min_ratio']:.2%}" if "min_ratio" in pres else "pres=N/A"
-        )
+        pres_str = f"pres={pres['min_ratio']:.2%}" if "min_ratio" in pres else "pres=N/A"
+        src_kind = report.metrics.get("source_type", "none")
         print(
-            f"[{report.status}] {md_file.name} (so_hieu={report.so_hieu}) | "
+            f"[{report.status}] {md_file.name} (so_hieu={report.so_hieu}, src={src_kind}) | "
             f"articles={report.metrics.get('md_article_count', 0)} | "
             f"tables={report.metrics.get('md_table_count', 0)} | "
             f"{pres_str} | fails={len(report.failures)} warns={len(report.warnings)} | "
             f"report={report_path}"
         )
+        if priority_note:
+            print(f"  [INFO] {priority_note}")
         for f in report.failures:
             print(f"  [FAIL] {f['name']}: {f['message']}")
         for w in report.warnings:
@@ -275,7 +426,6 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
 
 def _extract_md_articles_map(body: str) -> dict[str, str]:
-    """Extract mapping of article number -> rendered markdown chunk."""
     articles: dict[str, str] = {}
     cur_num: str | None = None
     cur_lines: list[str] = []
@@ -308,8 +458,7 @@ def _extract_md_articles_map(body: str) -> dict[str, str]:
     return articles
 
 
-def _article_node_to_plain_docx_text(article: ArticleNode) -> str:
-    """Reconstruct readable plain docx text for an ArticleNode for side-by-side review."""
+def _article_node_to_plain_text(article: ArticleNode) -> str:
     lines: list[str] = []
     hdr = f"Điều {article.num}. {article.title}".strip() if article.title else f"Điều {article.num}"
     lines.append(hdr)
@@ -341,52 +490,85 @@ def generate_review_html(
     chars_per_token: float = 3.5,
     allowed_article_gaps: Any = None,
 ) -> Path:
-    """Generate a self-contained side-by-side HTML review report (10 random Điều + all tables)."""
+    """Generate side-by-side HTML review (for PDF: rendered PDF page images vs Markdown)."""
     md_text = md_path.read_text(encoding="utf-8")
     fm, body, _ = parse_frontmatter(md_text)
+    source_path = docx_path
+    is_pdf = source_path is not None and source_path.exists() and source_path.suffix.lower() == ".pdf"
+
     report = validate_markdown(
         md_path,
-        docx_path=docx_path,
+        source_path=source_path,
         max_tokens=max_tokens,
         chars_per_token=chars_per_token,
         allowed_article_gaps=allowed_article_gaps,
     )
     md_articles = _extract_md_articles_map(body)
 
-    docx_articles: dict[str, str] = {}
+    src_articles: dict[str, str] = {}
+    article_pages: dict[str, list[int]] = {}
     tree: DocumentTree | None = None
-    if docx_path and docx_path.exists():
-        extracted = extract_docx(docx_path)
+    extracted: ExtractedDoc | None = None
+
+    if source_path and source_path.exists():
+        extracted = extract_document(source_path)
         cleaned, _ = clean_blocks(extracted.blocks, extracted.header_footer_texts)
         classified, _ = classify_blocks(cleaned, allowed_article_gaps=allowed_article_gaps)
         tree = build_tree(classified)
         for art in tree.iter_articles():
-            docx_articles[art.num] = _article_node_to_plain_docx_text(art)
+            src_articles[art.num] = _article_node_to_plain_text(art)
+            article_pages[art.num] = list(art.pages)
+
+    slug = so_hieu_to_slug(so_hieu)
+    pages_img_dir = out_path.parent / f"{slug}_pages"
+    rendered_page_cache: dict[int, str] = {}
+
+    def get_page_img_html(page_nums: list[int]) -> str:
+        if not is_pdf or source_path is None:
+            return ""
+        imgs: list[str] = []
+        for pno in page_nums:
+            if pno not in rendered_page_cache:
+                img_file = pages_img_dir / f"page_{pno:03d}.png"
+                render_pdf_page_png(source_path, pno, img_file, scale=1.4)
+                rendered_page_cache[pno] = f"{pages_img_dir.name}/{img_file.name}"
+            rel_src = rendered_page_cache[pno]
+            imgs.append(
+                f'<div class="page-img"><div class="img-cap">Trang PDF {pno}</div>'
+                f'<img src="{html.escape(rel_src)}" alt="PDF Page {pno}"></div>'
+            )
+        return "".join(imgs)
 
     all_art_nums = list(md_articles.keys())
     rng = random.Random(seed)
     if len(all_art_nums) > sample_size:
         sampled_nums = rng.sample(all_art_nums, sample_size)
-        # Preserve document order for readability
         sampled_set = set(sampled_nums)
         sampled_nums = [n for n in all_art_nums if n in sampled_set]
     else:
         sampled_nums = all_art_nums
 
-    # Build HTML blocks for sampled articles
+    # 1. Sampled articles
     article_cards: list[str] = []
     for anum in sampled_nums:
-        left_txt = docx_articles.get(anum, "(Source .docx not available)")
         right_txt = md_articles.get(anum, "")
+        pages = article_pages.get(anum, [])
+        if is_pdf and pages:
+            left_pane_html = (
+                f'<div class="pane-title">PDF Page(s): {", ".join(str(p) for p in pages)}</div>'
+                + get_page_img_html(pages)
+            )
+        else:
+            left_txt = src_articles.get(anum, "(Source file not available)")
+            left_pane_html = f'<div class="pane-title">Source (Extracted)</div><pre>{html.escape(left_txt)}</pre>'
+
+        page_badge = f' <span class="badge">Trang {", ".join(str(p) for p in pages)}</span>' if pages else ""
         article_cards.append(
             f"""
             <div class="card">
-              <div class="card-header">Điều {html.escape(anum)}</div>
+              <div class="card-header">Điều {html.escape(anum)}{page_badge}</div>
               <div class="grid">
-                <div class="pane">
-                  <div class="pane-title">DOCX (Extracted)</div>
-                  <pre>{html.escape(left_txt)}</pre>
-                </div>
+                <div class="pane">{left_pane_html}</div>
                 <div class="pane">
                   <div class="pane-title">Markdown (Rendered)</div>
                   <pre>{html.escape(right_txt)}</pre>
@@ -396,24 +578,30 @@ def generate_review_html(
             """
         )
 
-    # Build HTML blocks for ALL content tables
+    # 2. ALL content tables
     table_cards: list[str] = []
-    tables_list = list(tree.iter_tables()) if tree is not None else []
-    for idx, tbl in enumerate(tables_list, start=1):
-        docx_tbl_html = _render_html_table_single(tbl)
-        md_tbl_raw = render_table_markdown(
-            tbl, max_tokens=max_tokens, chars_per_token=chars_per_token
-        )
+    table_blocks = list(tree.iter_table_blocks()) if tree is not None else []
+    for idx, tb in enumerate(table_blocks, start=1):
+        tbl = tb.table
+        if tbl is None:
+            continue
+        md_tbl_raw = render_table_markdown(tbl, max_tokens=max_tokens, chars_per_token=chars_per_token)
         badge = "HTML Fallback (" + ", ".join(tbl.complexity_reasons) + ")" if tbl.is_complex else "GFM Table"
+        if is_pdf and tb.page is not None:
+            left_tbl_html = (
+                f'<div class="pane-title">PDF Page {tb.page}</div>'
+                + get_page_img_html([tb.page])
+            )
+        else:
+            docx_tbl_html = _render_html_table_single(tbl)
+            left_tbl_html = f'<div class="pane-title">Source Table Structure</div><div class="table-wrap">{docx_tbl_html}</div>'
+
         table_cards.append(
             f"""
             <div class="card">
               <div class="card-header">Bảng #{idx} — {tbl.num_rows}×{tbl.num_cols} — <span class="badge">{html.escape(badge)}</span></div>
               <div class="grid">
-                <div class="pane">
-                  <div class="pane-title">DOCX Table Structure</div>
-                  <div class="table-wrap">{docx_tbl_html}</div>
-                </div>
+                <div class="pane">{left_tbl_html}</div>
                 <div class="pane">
                   <div class="pane-title">Rendered Markdown / HTML Output</div>
                   <pre>{html.escape(md_tbl_raw)}</pre>
@@ -422,6 +610,53 @@ def generate_review_html(
             </div>
             """
         )
+
+    # 3. PDF-only: first 3 pages with footnotes
+    footnote_page_cards: list[str] = []
+    if is_pdf and extracted is not None and extracted.footnote_pages:
+        fn_md_lines = [ln for ln in body.splitlines() if ln.strip().startswith("Chú thích:")]
+        for pno in extracted.footnote_pages[:3]:
+            footnote_page_cards.append(
+                f"""
+                <div class="card">
+                  <div class="card-header">Trang có chú thích — Trang PDF {pno}</div>
+                  <div class="grid">
+                    <div class="pane">
+                      <div class="pane-title">PDF Page {pno}</div>
+                      {get_page_img_html([pno])}
+                    </div>
+                    <div class="pane">
+                      <div class="pane-title">Danh sách Chú thích trích xuất trong văn bản</div>
+                      <pre>{html.escape(chr(10).join(fn_md_lines))}</pre>
+                    </div>
+                  </div>
+                </div>
+                """
+            )
+
+    # 4. PDF-only: 2 random pages with Appendix (if any)
+    appendix_page_cards: list[str] = []
+    if is_pdf and extracted is not None and extracted.appendix_pages:
+        app_pages = extracted.appendix_pages
+        picked_app = rng.sample(app_pages, min(2, len(app_pages)))
+        for pno in sorted(picked_app):
+            appendix_page_cards.append(
+                f"""
+                <div class="card">
+                  <div class="card-header">Trang Phụ lục — Trang PDF {pno}</div>
+                  <div class="grid">
+                    <div class="pane">
+                      <div class="pane-title">PDF Page {pno}</div>
+                      {get_page_img_html([pno])}
+                    </div>
+                    <div class="pane">
+                      <div class="pane-title">Markdown Phụ lục</div>
+                      <pre>{html.escape(body[body.find("## PHỤ LỤC"):] if "## PHỤ LỤC" in body else "(Không tìm thấy PHỤ LỤC)")}</pre>
+                    </div>
+                  </div>
+                </div>
+                """
+            )
 
     status_cls = report.status.lower()
     pres = report.metrics.get("content_preservation", {})
@@ -435,6 +670,17 @@ def generate_review_html(
     fail_items = "".join(
         f"<li><strong>[{html.escape(f['name'])}]</strong> {html.escape(f['message'])}</li>"
         for f in report.failures
+    )
+
+    fn_section = (
+        f"<h2>3 trang đầu có Chú thích ({len(footnote_page_cards)})</h2>" + "".join(footnote_page_cards)
+        if footnote_page_cards
+        else ""
+    )
+    app_section = (
+        f"<h2>Trang có Phụ lục ({len(appendix_page_cards)})</h2>" + "".join(appendix_page_cards)
+        if appendix_page_cards
+        else ""
     )
 
     html_doc = f"""<!DOCTYPE html>
@@ -460,6 +706,9 @@ def generate_review_html(
   .pane:last-child {{ border-right: none; }}
   .pane-title {{ font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; margin-bottom: 8px; font-weight: 600; }}
   pre {{ white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; line-height: 1.5; margin: 0; }}
+  .page-img {{ margin-bottom: 12px; }}
+  .page-img img {{ max-width: 100%; border: 1px solid #cbd5e1; border-radius: 4px; }}
+  .img-cap {{ font-size: 12px; color: #475569; margin-bottom: 4px; font-weight: 600; }}
   .table-wrap table {{ border-collapse: collapse; width: 100%; font-size: 13px; }}
   .table-wrap th, .table-wrap td {{ border: 1px solid #94a3b8; padding: 5px 8px; text-align: left; vertical-align: top; }}
   .table-wrap th {{ background: #f1f5f9; }}
@@ -471,6 +720,7 @@ def generate_review_html(
     <h1>Review: {html.escape(so_hieu)} <span class="status {status_cls}">{report.status}</span></h1>
     <div><strong>Văn bản:</strong> {html.escape(str((fm or {}).get('ten_van_ban', '')))}</div>
     <div class="metrics">
+      <div class="metric">Nguồn: <strong>{html.escape(str(report.metrics.get('source_type', 'N/A')))}</strong></div>
       <div class="metric">Số Điều: <strong>{report.metrics.get('md_article_count', 0)}</strong></div>
       <div class="metric">Số bảng nội dung: <strong>{report.metrics.get('md_table_count', 0)}</strong></div>
       <div class="metric">Bảo toàn nội dung: <strong>{pres_display}</strong></div>
@@ -486,6 +736,9 @@ def generate_review_html(
 
   <h2>Toàn bộ Bảng nội dung ({len(table_cards)})</h2>
   {"".join(table_cards) if table_cards else "<p>Không có bảng nội dung nào.</p>"}
+
+  {fn_section}
+  {app_section}
 </body>
 </html>
 """
@@ -499,7 +752,6 @@ def cmd_review(args: argparse.Namespace) -> int:
     norm_dir = Path(args.normalized_dir)
     md_path = norm_dir / f"{slug}.md"
     if not md_path.exists():
-        # Case-insensitive fallback
         matches = [p for p in norm_dir.glob("*.md") if p.stem.lower() == slug.lower()]
         if matches:
             md_path = matches[0]
@@ -512,7 +764,7 @@ def cmd_review(args: argparse.Namespace) -> int:
         meta_entries = load_metadata_entries(args.meta)
 
     raw_dir = Path(args.raw_dir) if args.raw_dir else None
-    docx_path = find_docx_for_so_hieu(args.so_hieu, raw_dir, meta_entries)
+    source_path, _ = find_source_for_so_hieu(args.so_hieu, raw_dir, meta_entries)
     meta_entry = _find_meta_entry_for_so_hieu(args.so_hieu, meta_entries)
     allowed_gaps = meta_entry.get("allowed_article_gaps") if meta_entry else None
 
@@ -520,7 +772,7 @@ def cmd_review(args: argparse.Namespace) -> int:
     generated = generate_review_html(
         so_hieu=args.so_hieu,
         md_path=md_path,
-        docx_path=docx_path,
+        docx_path=source_path,
         out_path=out_path,
         sample_size=args.sample,
         seed=args.seed,
@@ -535,13 +787,20 @@ def cmd_review(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="legalmd",
-        description="Pipeline chuyển văn bản pháp luật Việt Nam (.docx -> Markdown chuẩn RAG)",
+        description="Pipeline chuyển văn bản pháp luật Việt Nam (.docx/.pdf -> Markdown chuẩn RAG)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    # probe
+    p_probe = sub.add_parser("probe", help="Inspect PDF quality, text layer, fonts, and outline (NO conversion)")
+    p_probe.add_argument("file", help="Path to PDF file")
+    p_probe.add_argument("--scan-threshold", type=int, default=50, help="Min non-ws chars/page before suspected scan (default: 50)")
+    p_probe.add_argument("--json", action="store_true", help="Output probe report as JSON")
+    p_probe.set_defaults(func=cmd_probe)
+
     # convert
-    p_conv = sub.add_parser("convert", help="Convert .docx file(s) to structured Markdown")
-    p_conv.add_argument("files", nargs="+", help="Input .docx file path(s)")
+    p_conv = sub.add_parser("convert", help="Convert .docx/.pdf file(s) to structured Markdown")
+    p_conv.add_argument("files", nargs="+", help="Input .docx or .pdf file path(s)")
     p_conv.add_argument("--meta", required=True, help="Path to metadata/documents.yaml")
     p_conv.add_argument("--out", required=True, help="Output directory (e.g. data/normalized/)")
     p_conv.add_argument("--so-hieu", default=None, help="Explicit so_hieu override for single file")
@@ -553,18 +812,18 @@ def build_parser() -> argparse.ArgumentParser:
     # validate
     p_val = sub.add_parser("validate", help="Validate normalized Markdown file(s) and write JSON reports")
     p_val.add_argument("path", help="Normalized .md file or directory (e.g. data/normalized/)")
-    p_val.add_argument("--raw-dir", default="data/raw", help="Directory containing source .docx files")
+    p_val.add_argument("--raw-dir", default="data/raw", help="Directory containing source .docx/.pdf files")
     p_val.add_argument("--report-dir", default="data/reports", help="Directory to write JSON validation reports")
-    p_val.add_argument("--meta", default="metadata/documents.yaml", help="Optional metadata YAML for raw_file mapping")
+    p_val.add_argument("--meta", default="metadata/documents.yaml", help="Optional metadata YAML for file_nguon & allowed_article_gaps")
     p_val.add_argument("--max-tokens", type=int, default=1200, help="Token threshold for WARN check")
     p_val.add_argument("--chars-per-token", type=float, default=3.5, help="Chars per token estimate")
     p_val.set_defaults(func=cmd_validate)
 
     # review
-    p_rev = sub.add_parser("review", help="Generate side-by-side HTML review (10 random Điều + all tables)")
-    p_rev.add_argument("so_hieu", help="Document number (e.g. 'TEST/0000/NĐ-CP') or slug")
+    p_rev = sub.add_parser("review", help="Generate side-by-side HTML review (10 random Điều + all tables + PDF page images)")
+    p_rev.add_argument("so_hieu", help="Document number (e.g. 'TEST/0000/NĐ-CP' or '95/2025/QH15') or slug")
     p_rev.add_argument("--normalized-dir", default="data/normalized", help="Directory containing normalized .md files")
-    p_rev.add_argument("--raw-dir", default="data/raw", help="Directory containing source .docx files")
+    p_rev.add_argument("--raw-dir", default="data/raw", help="Directory containing source .docx/.pdf files")
     p_rev.add_argument("--report-dir", default="data/reports", help="Directory to write review HTML")
     p_rev.add_argument("--meta", default="metadata/documents.yaml", help="Optional metadata YAML")
     p_rev.add_argument("--sample", type=int, default=10, help="Number of random Điều to sample (default: 10)")

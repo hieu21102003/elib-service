@@ -75,10 +75,15 @@ Bắt đầu từ dòng 1, bao quanh bởi `---`:
 | `trang_thai` | Có | Enum 4 giá trị | `con_hieu_luc`, `het_hieu_luc_mot_phan`, `het_hieu_luc`, `chua_co_hieu_luc` |
 | `co_quan_ban_hanh` | Tùy chọn | `string` | Cơ quan ban hành |
 | `ngay_hieu_luc` | Tùy chọn | `string` (`YYYY-MM-DD`) | Ngày có hiệu lực |
+| `ban_hop_nhat` | Tùy chọn | `string` | Số hiệu văn bản hợp nhất (ví dụ: `"75/VBHN-VPQH"`) |
 | `sua_doi_van_ban` | Tùy chọn | `list[string]` | Danh sách số hiệu văn bản bị sửa đổi/bổ sung |
 | `nguon` | Tùy chọn | `string` | Ánh xạ từ `nguon_url` (hoặc `nguon`) trong `documents.yaml` |
 | `bi_danh` | Tùy chọn | `list[string]` | Tên gọi tắt / bí danh phục vụ truy xuất RAG |
 | `fixture` | Tùy chọn | `boolean` | Gắn `true` cho văn bản kiểm thử; bước ingest **PHẢI từ chối** |
+
+Trong `documents.yaml`, hỗ trợ thêm các trường điều phối nguồn (không xuất ra frontmatter):
+- `file_nguon` (hoặc `raw_file`): tên file `.docx`/`.pdf` nguồn trong `data/raw/` khi tên file không theo slug `so_hieu` (ví dụ `75-vbhn-vpqh.pdf` cho `95/2025/QH15`). Nếu cùng `so_hieu` có cả `.docx` và `.pdf`, pipeline ưu tiên `.docx` và ghi chú vào báo cáo.
+- `allowed_article_gaps`: danh sách số Điều được phép vắng.
 
 ---
 
@@ -87,6 +92,7 @@ Bắt đầu từ dòng 1, bao quanh bởi `---`:
 | Cấp | Thành phần | Mẫu chuẩn | Ví dụ |
 | --- | --- | --- | --- |
 | `#` (H1) | Tiêu đề văn bản | `# <Loại> <số hiệu> — <tên>` | `# Nghị định TEST/0000/NĐ-CP — Quy định chi tiết...` |
+| `##` (H2) | Nguồn hợp nhất (cấp `can_cu`) | `## Văn bản hợp nhất – nguồn sửa đổi` | `## Văn bản hợp nhất – nguồn sửa đổi` |
 | `##` (H2) | Căn cứ ban hành | `## Căn cứ ban hành` | `## Căn cứ ban hành` |
 | `##` (H2) | Chương | `## Chương <Số>. <TÊN CHƯƠNG>` | `## Chương II. QUY HOẠCH ĐƯỜNG SẮT` |
 | `##` (H2) | Mục (thuộc Chương) | `## Chương <Số> – Mục <Số>. <Tên mục>` | `## Chương II – Mục 1. Đầu tư xây dựng` |
@@ -182,6 +188,7 @@ Sau dòng `Ngữ cảnh:` là 1 dòng trống trước khi vào nội dung.
 - Trong `quote_mode`:
   - Toàn bộ dòng được render dạng blockquote Markdown (`> ...`).
   - **Không** nhận diện hay tạo heading `##` / `###` / `####` / `#####` (kể cả khi nội dung trích có dòng bắt đầu bằng `Điều 5.` hoặc `Chương II.`).
+  - **Quy tắc cho tách chunk & bước ingest:** Các dòng đánh số Khoản (`> 1. ...`, `> 2. ...`) nằm bên trong blockquote (`quote_mode`) là nội dung trích dẫn của văn bản được sửa đổi, **KHÔNG phải Khoản của Điều chứa nó**. Khi tách Điều dài thành `#### Khoản N – Điều X`, pipeline và bộ ingest **CHỈ** dùng các Khoản nằm ngoài blockquote.
 - Theo dõi độ sâu dấu ngoặc kép cân bằng để không đóng sớm khi gặp cụm từ nằm trong ngoặc kép nội bộ trên cùng dòng.
 - `quote_mode` phải đóng gọn khi kết thúc ngoặc kép đóng. Nếu gặp ranh giới cấu trúc lớn (`Chương`, `PHỤ LỤC`) hoặc hết file khi chưa đóng: cưỡng bức đóng và phát `WARN`/`FAIL`.
 
@@ -234,19 +241,28 @@ Mỗi file `.md` được kiểm tra và xuất báo cáo JSON tại `data/repor
 | `unicode_cleanliness` | `FAIL` | Không còn `Ð`, `ð`, NBSP, zero-width, soft hyphen, ký tự điều khiển; chuẩn NFC |
 | `quote_mode_integrity` | `FAIL` | `quote_mode` đóng đủ, không có heading (`###`...) bên trong blockquote `>` |
 | `token_distribution` | `WARN` / `INFO` | Thống kê phân bố token mỗi Điều (`min/max/mean/median/p95`); phát `WARN` cho Điều/Khoản vượt `max_tokens` mà chưa tách |
-| `conversion_warnings` | `WARN` | Cảnh báo từ bước trích xuất: `unresolved_numbering`, `tracked_changes_detected`, `textbox_content`, `article_number_gap` |
+| `conversion_warnings` | `WARN` | Cảnh báo từ bước trích xuất: `unresolved_numbering`, `tracked_changes_detected`, `textbox_content`, `article_number_gap`, `end_of_line_hyphen`, `unparsed_table_region`, `excessive_dropped_lines` |
+| `pdf_quality_check` | `FAIL` | (PDF) Trang nghi scan (`< 50` ký tự) hoặc lỗi mã hóa font (`U+FFFD`, `(cid:`, PUA) → `FAIL` (`can_ocr_hoac_loi_font`); trang có lớp OCR lỗi nghiêm trọng → `FAIL` (`garbled_ocr_page`) |
+| `pdf_content_preservation` | `FAIL` | (PDF) Đối chiếu bộ trích thứ hai độc lập (`pypdfium2`), trừ phần header/footer/chữ ký đã loại (liệt kê rõ), tỷ lệ bảo toàn $\ge 99\%$ |
+| `pdf_outline_match` | `WARN` | (PDF) Nếu PDF có outline/bookmark chứa danh sách Điều, so khớp với `.md` |
+| `footnote_integrity` | `WARN` | Khớp 1-1 giữa tham chiếu `[n]` và `Chú thích: [n] ...` (phát `WARN` nếu thiếu chú thích hoặc chú thích mồ côi) |
+
+Khi trích từ PDF, vùng nghi là bảng nhưng không phân tích được cấu trúc được giữ nguyên văn tại đúng vị trí kèm đánh dấu `<!-- bang-can-ra-soat trang N -->` và phát `WARN`.
 
 ---
 
 ## 13. Giao diện dòng lệnh (CLI)
 
 ```bash
-# Chuyển đổi một hoặc nhiều file .docx sang Markdown chuẩn
-legalmd convert data/raw/*.docx --meta metadata/documents.yaml --out data/normalized/
+# Kiểm tra chất lượng PDF trước khi chuyển đổi (KHÔNG chuyển đổi)
+legalmd probe data/raw/75-vbhn-vpqh.pdf
+
+# Chuyển đổi một hoặc nhiều file .docx / .pdf sang Markdown chuẩn (ưu tiên .docx nếu cùng so_hieu)
+legalmd convert data/raw/*.docx data/raw/*.pdf --meta metadata/documents.yaml --out data/normalized/
 
 # Kiểm chứng 1 file hoặc toàn bộ thư mục normalized (xuất JSON report vào data/reports/)
 legalmd validate data/normalized/ --raw-dir data/raw/ --report-dir data/reports/ --meta metadata/documents.yaml
 
-# Xuất báo cáo HTML side-by-side (docx vs md) cho 10 Điều ngẫu nhiên + mọi bảng
-legalmd review "TEST/0000/NĐ-CP" --normalized-dir data/normalized/ --raw-dir data/raw/
+# Xuất báo cáo HTML side-by-side (docx/ảnh trang PDF vs md) cho 10 Điều ngẫu nhiên + mọi bảng (+ trang chú thích/Phụ lục)
+legalmd review "95/2025/QH15" --normalized-dir data/normalized/ --raw-dir data/raw/ --meta metadata/documents.yaml
 ```
