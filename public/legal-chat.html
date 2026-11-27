@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>elib — Trợ lý tra cứu văn bản pháp luật</title>
+<style>
+  :root{
+    --bg:#f4f6f5;
+    --surface:#ffffff;
+    --border:#dde5e0;
+    --primary:#0a3d2c;
+    --accent:#c75b2a;
+    --accent-hover:#ad4d22;
+    --text:#14201b;
+    --muted:#52635a;
+    --warn-bg:#fef8e7;
+    --warn-border:#f0d48a;
+    --warn-text:#6c4a06;
+    --info-bg:#eef6fa;
+    --info-border:#bad7e8;
+    --info-text:#114661;
+    --notice-bg:#f3f5f8;
+    --notice-border:#cfd8e3;
+    --notice-text:#2c3b4c;
+    --err-bg:#fdecec;
+    --err-border:#f3c2c0;
+    --err-text:#8c1d18;
+    --ok-bg:#e8f5ee;
+    --ok-border:#bfe3cd;
+    --ok-text:#14532d;
+  }
+  *{box-sizing:border-box}
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;background:var(--bg);color:var(--text);line-height:1.55}
+  .wrap{max-width:860px;margin:0 auto;padding:20px 16px 56px}
+  .banner{background:var(--primary);color:#fff;border-radius:10px;padding:16px 20px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+  .banner h1{font-size:20px;margin:0 0 4px}
+  .banner p{margin:0;font-size:13px;opacity:.9}
+  .user-bar{display:flex;align-items:center;gap:10px;font-size:13px}
+  .user-bar a{color:#d5eee3;text-decoration:none}
+  .user-bar a:hover{text-decoration:underline}
+  .disclaimer{background:#e9f1ed;border:1px solid #c6dcd1;color:#143b2d;border-radius:8px;padding:10px 14px;font-size:13px;font-weight:600;margin-bottom:16px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:18px 20px;margin-bottom:16px}
+  label.q-label{display:block;font-size:14px;font-weight:600;margin-bottom:8px}
+  textarea{width:100%;padding:11px 12px;border:1px solid #c4d1ca;border-radius:8px;font:inherit;resize:vertical;min-height:82px;max-height:240px}
+  textarea:focus{outline:2px solid rgba(10,61,44,.22);border-color:var(--primary)}
+  .composer-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:10px;flex-wrap:wrap}
+  .hint{font-size:12px;color:var(--muted)}
+  button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:9px 18px;font:inherit;font-size:14px;font-weight:600;cursor:pointer;transition:background .12s}
+  button:hover:not(:disabled){background:var(--accent-hover)}
+  button.secondary{background:#18523e;padding:7px 12px;font-size:13px}
+  button.secondary:hover:not(:disabled){background:#103c2d}
+  button:disabled{opacity:.55;cursor:not-allowed}
+  .loading-box{display:none;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px 18px;margin-bottom:16px;font-size:14px;color:var(--muted)}
+  .loading-box.active{display:flex}
+  .spinner{width:18px;height:18px;border:2.5px solid #d5e0da;border-top-color:var(--primary);border-radius:50%;animation:spin .8s linear infinite;flex:0 0 auto}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .status-badge{display:inline-block;font-size:12px;font-weight:600;padding:3px 9px;border-radius:999px;margin-bottom:10px}
+  .badge-answered{background:var(--ok-bg);color:var(--ok-text);border:1px solid var(--ok-border)}
+  .badge-notice{background:var(--notice-bg);color:var(--notice-text);border:1px solid var(--notice-border)}
+  .badge-info{background:var(--info-bg);color:var(--info-text);border:1px solid var(--info-border)}
+  .badge-error{background:var(--err-bg);color:var(--err-text);border:1px solid var(--err-border)}
+  .card.notice-card{background:var(--notice-bg);border-color:var(--notice-border);color:var(--notice-text)}
+  .card.info-card{background:var(--info-bg);border-color:var(--info-border);color:var(--info-text)}
+  .card.error-card{background:var(--err-bg);border-color:var(--err-border);color:var(--err-text)}
+  .question-echo{font-size:13px;color:var(--muted);margin:0 0 10px;padding-bottom:8px;border-bottom:1px solid #eef2f0}
+  .answer-body{font-size:15px;line-height:1.65;word-break:break-word}
+  .warnings-box{margin-top:14px;background:var(--warn-bg);border:1px solid var(--warn-border);color:var(--warn-text);border-radius:8px;padding:10px 14px;font-size:13px}
+  .warnings-box ul{margin:4px 0 0;padding-left:18px}
+  .warnings-box li{margin:3px 0}
+  .clarify-list{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+  .clarify-btn{text-align:left;background:#fff;color:#114661;border:1px solid #96c2dc;border-radius:8px;padding:10px 14px;font-weight:500;font-size:14px}
+  .clarify-btn:hover:not(:disabled){background:#e1f0f8;border-color:#5a9cc2}
+  .clarify-btn strong{color:#0a3d2c}
+  .citations-section{margin-top:18px;padding-top:14px;border-top:1px solid var(--border)}
+  .citations-section h2{font-size:14px;margin:0 0 10px;color:var(--primary)}
+  .citation-card{border:1px solid var(--border);border-radius:8px;padding:10px 14px;margin-bottom:8px;background:#fafcfb}
+  .citation-title{font-size:13.5px;font-weight:600;color:#10382a;margin-bottom:6px}
+  .citation-card details summary{cursor:pointer;font-size:12.5px;color:#1c5f48;font-weight:600;user-select:none}
+  .citation-quote{margin:8px 0 2px;padding:8px 12px;border-left:3px solid #79a794;background:#fff;font-size:13.5px;color:#273730;white-space:pre-wrap;word-break:break-word}
+  .feedback-section{margin-top:18px;padding-top:14px;border-top:1px solid var(--border)}
+  .feedback-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .feedback-label{font-size:13px;color:var(--muted);margin-right:4px}
+  .rate-btn{background:#f1f5f3;color:var(--text);border:1px solid #c9d5ce;padding:6px 12px;font-size:13px;font-weight:600}
+  .rate-btn:hover:not(:disabled){background:#e3ece7}
+  .rate-btn.selected-up{background:#dcf2e6;border-color:#2c7a52;color:#114b2d}
+  .rate-btn.selected-down{background:#fbe4e3;border-color:#c0433d;color:#7f1d1d}
+  .feedback-note-wrap{margin-top:10px;display:none}
+  .feedback-note-wrap.visible{display:block}
+  .feedback-note-wrap input{width:100%;padding:8px 10px;border:1px solid #c4d1ca;border-radius:7px;font:inherit;font-size:13.5px;margin-bottom:8px}
+  .feedback-status{margin-top:8px;font-size:13px}
+  .feedback-status.ok{color:var(--ok-text)}
+  .feedback-status.err{color:var(--err-text)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="banner">
+    <div>
+      <h1>Trợ lý tra cứu văn bản pháp luật</h1>
+      <p>Hỏi đáp độc lập từng lượt, có trích dẫn nguyên văn từ các văn bản hiện có trong kho elib.</p>
+    </div>
+    <div class="user-bar">
+      <a href="/">Trang chủ</a>
+      <span id="who"></span>
+      <button id="logout-btn" class="secondary" type="button">Đăng xuất</button>
+    </div>
+  </header>
+
+  <div class="disclaimer" role="note">
+    Công cụ tra cứu, cần đối chiếu văn bản gốc trước khi áp dụng.
+  </div>
+
+  <section class="card" aria-label="Nhập câu hỏi">
+    <form id="chat-form">
+      <label class="q-label" for="question">Câu hỏi tra cứu pháp luật</label>
+      <textarea id="question" maxlength="2000" placeholder="Ví dụ: Điều 30 Nghị định 67/2026 quy định gì? hoặc Điều kiện cấp giấy phép xây dựng là gì?" required></textarea>
+      <div class="composer-foot">
+        <span class="hint">Nhấn Enter để gửi · Shift+Enter để xuống dòng · Mỗi câu hỏi xử lý độc lập</span>
+        <button id="send-btn" type="submit">Gửi câu hỏi</button>
+      </div>
+    </form>
+  </section>
+
+  <div class="loading-box" id="loading-box" aria-live="polite">
+    <div class="spinner" aria-hidden="true"></div>
+    <div id="loading-text">Đang tra cứu và đối chiếu văn bản... (có thể mất 3–20 giây)</div>
+  </div>
+
+  <main id="result-area" aria-live="polite"></main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  const MAX_FEEDBACK_NOTE_LENGTH = 500;
+  const ESCAPE_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  function escapeHtml(str) {
+    return String(str == null ? '' : str).replace(/[&<>"']/g, (ch) => ESCAPE_MAP[ch] || ch);
+  }
+  function renderSafeAnswerHtml(answer) {
+    return escapeHtml(answer).replace(/\r\n|\r|\n/g, '<br>');
+  }
+
+  function formatWarningMessage(code) {
+    const trimmed = String(code == null ? '' : code).trim();
+    if (!trimmed) return null;
+    if (trimmed === 'do_khop_thap') {
+      return 'Độ khớp với văn bản trong kho ở mức trung bình — nên đối chiếu kỹ điều khoản gốc.';
+    }
+    if (trimmed === 'llm_khong_du_thong_tin') {
+      return 'Các văn bản hiện có trong kho chưa đủ căn cứ để trả lời trực tiếp câu hỏi này.';
+    }
+    if (trimmed === 'trich_dan_ban_goc_da_bi_sua_doi') {
+      return 'Hệ thống đã bỏ qua trích dẫn tới quy định gốc đã bị sửa đổi vì văn bản sửa đổi mới hơn đã có trong ngữ cảnh.';
+    }
+    if (trimmed.startsWith('trich_dan_')) {
+      return 'Một số trích dẫn chưa khớp nguyên văn đã được tự động loại bỏ khi đối chiếu.';
+    }
+    if (trimmed.startsWith('quy_dinh_da_bi_sua_doi:')) {
+      const sh = trimmed.slice('quy_dinh_da_bi_sua_doi:'.length).trim();
+      return sh ? 'Quy định được trích dẫn thuộc ' + sh + ' đã có nội dung được sửa đổi, bổ sung bởi văn bản sau.' : null;
+    }
+    if (trimmed.startsWith('quy_dinh_da_bi_bai_bo:')) {
+      const sh = trimmed.slice('quy_dinh_da_bi_bai_bo:'.length).trim();
+      return sh ? 'Quy định được trích dẫn thuộc ' + sh + ' đã bị bãi bỏ một phần hoặc toàn bộ bởi văn bản sau.' : null;
+    }
+    if (trimmed.startsWith('phu_luc_chua_nap:')) {
+      const rest = trimmed.slice('phu_luc_chua_nap:'.length);
+      const sep = rest.indexOf(':');
+      if (sep <= 0) return null;
+      const sh = rest.slice(0, sep).trim();
+      const list = rest.slice(sep + 1).trim();
+      return sh && list ? 'Một số phụ lục (' + list + ') của ' + sh + ' chưa được nạp vào kho tra cứu.' : null;
+    }
+    if (trimmed.startsWith('van_ban_goc_chua_nap:')) {
+      const sh = trimmed.slice('van_ban_goc_chua_nap:'.length).trim();
+      return sh ? 'Văn bản gốc ' + sh + ' chưa được nạp vào kho tra cứu; câu trả lời có thể chưa đầy đủ.' : null;
+    }
+    return null;
+  }
+
+  function mapWarningsForDisplay(warnings) {
+    const out = [];
+    const seen = new Set();
+    for (const w of Array.isArray(warnings) ? warnings : []) {
+      const msg = formatWarningMessage(w);
+      if (!msg || seen.has(msg)) continue;
+      seen.add(msg);
+      out.push(msg);
+    }
+    return out;
+  }
+
+  function formatCitationTitle(c) {
+    const docPart = c.ten_van_ban ? c.ten_van_ban + ' (' + c.so_hieu + ')' : (c.so_hieu || '');
+    const loc = [];
+    if (c.dieu) loc.push('Điều ' + c.dieu);
+    if (c.khoan) loc.push('Khoản ' + c.khoan);
+    if (c.diem) loc.push('Điểm ' + c.diem);
+    return loc.length > 0 ? docPart + ' – ' + loc.join(', ') : docPart;
+  }
+
+  function buildClarificationFollowUpQuestion(originalQuestion, doc) {
+    const base = String(originalQuestion || '').trim();
+    const soHieu = String(doc.so_hieu || '').trim();
+    const nameHint = String(doc.ten_ngan || doc.ten_van_ban || '').trim();
+    let prefix = '';
+    if (/^Luật\b/i.test(nameHint)) prefix = nameHint;
+    else if (/^Nghị\s+định\b/i.test(nameHint) || /NĐ-CP/i.test(soHieu)) prefix = 'Nghị định';
+    else if (/^Thông\s+tư\b/i.test(nameHint) || /TT-/i.test(soHieu)) prefix = 'Thông tư';
+    else if (/^Nghị\s+quyết\b/i.test(nameHint) || /NQ-/i.test(soHieu)) prefix = 'Nghị quyết';
+    const docSuffix = prefix && !prefix.includes(soHieu) ? prefix + ' ' + soHieu : soHieu;
+    return base ? base + ' ' + docSuffix : docSuffix;
+  }
+
+  const form = document.getElementById('chat-form');
+  const textarea = document.getElementById('question');
+  const sendBtn = document.getElementById('send-btn');
+  const loadingBox = document.getElementById('loading-box');
+  const loadingText = document.getElementById('loading-text');
+  const resultArea = document.getElementById('result-area');
+  const whoEl = document.getElementById('who');
+  const logoutBtn = document.getElementById('logout-btn');
+
+  let inFlight = false;
+  let timerHandle = null;
+
+  async function loadCurrentUser() {
+    try {
+      const res = await fetch('/api/auth/me');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.user) {
+        whoEl.textContent = data.user.displayName || data.user.email || '';
+      }
+    } catch {}
+  }
+
+  logoutBtn.addEventListener('click', async () => {
+    try { await fetch('/api/auth/logout', { method: 'POST' }); } catch {}
+    location.href = '/';
+  });
+
+  function setBusy(busy) {
+    inFlight = busy;
+    sendBtn.disabled = busy;
+    textarea.disabled = busy;
+    if (busy) {
+      const started = Date.now();
+      loadingBox.classList.add('active');
+      loadingText.textContent = 'Đang tra cứu và đối chiếu văn bản... (có thể mất 3–20 giây)';
+      timerHandle = setInterval(() => {
+        const sec = Math.floor((Date.now() - started) / 1000);
+        loadingText.textContent = 'Đang tra cứu và đối chiếu văn bản... (' + sec + ' giây — có thể mất 3–20 giây)';
+      }, 1000);
+    } else {
+      loadingBox.classList.remove('active');
+      if (timerHandle) {
+        clearInterval(timerHandle);
+        timerHandle = null;
+      }
+    }
+  }
+
+  function renderErrorCard(message) {
+    resultArea.innerHTML = '';
+    const card = document.createElement('section');
+    card.className = 'card error-card';
+    const badge = document.createElement('span');
+    badge.className = 'status-badge badge-error';
+    badge.textContent = 'Không thể xử lý yêu cầu';
+    const p = document.createElement('div');
+    p.className = 'answer-body';
+    p.textContent = message;
+    card.appendChild(badge);
+    card.appendChild(p);
+    resultArea.appendChild(card);
+  }
+
+  function attachFeedbackWidget(container, chatLogId) {
+    if (!chatLogId || typeof chatLogId !== 'number') return;
+
+    const section = document.createElement('div');
+    section.className = 'feedback-section';
+
+    const row = document.createElement('div');
+    row.className = 'feedback-row';
+
+    const lbl = document.createElement('span');
+    lbl.className = 'feedback-label';
+    lbl.textContent = 'Câu trả lời này có hữu ích không?';
+
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'rate-btn';
+    upBtn.textContent = '👍 Hữu ích';
+
+    const downBtn = document.createElement('button');
+    downBtn.type = 'button';
+    downBtn.className = 'rate-btn';
+    downBtn.textContent = '👎 Chưa chính xác / thiếu';
+
+    row.appendChild(lbl);
+    row.appendChild(upBtn);
+    row.appendChild(downBtn);
+    section.appendChild(row);
+
+    const noteWrap = document.createElement('div');
+    noteWrap.className = 'feedback-note-wrap';
+
+    const noteInput = document.createElement('input');
+    noteInput.type = 'text';
+    noteInput.maxLength = MAX_FEEDBACK_NOTE_LENGTH;
+    noteInput.placeholder = 'Ghi chú thêm (tùy chọn, tối đa 500 ký tự)...';
+
+    const submitFbBtn = document.createElement('button');
+    submitFbBtn.type = 'button';
+    submitFbBtn.className = 'secondary';
+    submitFbBtn.textContent = 'Gửi phản hồi';
+
+    const fbStatus = document.createElement('div');
+    fbStatus.className = 'feedback-status';
+
+    noteWrap.appendChild(noteInput);
+    noteWrap.appendChild(submitFbBtn);
+    section.appendChild(noteWrap);
+    section.appendChild(fbStatus);
+
+    let selectedRating = null;
+    let submitted = false;
+
+    function selectRating(val) {
+      if (submitted) return;
+      selectedRating = val;
+      upBtn.className = 'rate-btn' + (val === 1 ? ' selected-up' : '');
+      downBtn.className = 'rate-btn' + (val === -1 ? ' selected-down' : '');
+      noteWrap.classList.add('visible');
+      fbStatus.textContent = '';
+    }
+
+    upBtn.addEventListener('click', () => selectRating(1));
+    downBtn.addEventListener('click', () => selectRating(-1));
+
+    submitFbBtn.addEventListener('click', async () => {
+      if (submitted || selectedRating === null) return;
+      const noteText = noteInput.value.trim();
+      if (noteText.length > MAX_FEEDBACK_NOTE_LENGTH) {
+        fbStatus.className = 'feedback-status err';
+        fbStatus.textContent = 'Ghi chú không được vượt quá 500 ký tự.';
+        return;
+      }
+      submitFbBtn.disabled = true;
+      upBtn.disabled = true;
+      downBtn.disabled = true;
+      fbStatus.className = 'feedback-status';
+      fbStatus.textContent = 'Đang gửi phản hồi...';
+      try {
+        const res = await fetch('/api/legal/chat/feedback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chatLogId,
+            rating: selectedRating,
+            ...(noteText ? { note: noteText } : {})
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          fbStatus.className = 'feedback-status err';
+          fbStatus.textContent = (data.error && data.error.message) || 'Không gửi được phản hồi.';
+          submitFbBtn.disabled = false;
+          upBtn.disabled = false;
+          downBtn.disabled = false;
+          return;
+        }
+        submitted = true;
+        noteInput.disabled = true;
+        fbStatus.className = 'feedback-status ok';
+        fbStatus.textContent = 'Đã ghi nhận phản hồi. Cảm ơn bạn!';
+      } catch {
+        fbStatus.className = 'feedback-status err';
+        fbStatus.textContent = 'Lỗi kết nối khi gửi phản hồi.';
+        submitFbBtn.disabled = false;
+        upBtn.disabled = false;
+        downBtn.disabled = false;
+      }
+    });
+
+    container.appendChild(section);
+  }
+
+  function renderResult(questionAsked, data) {
+    resultArea.innerHTML = '';
+
+    const citations = Array.isArray(data.citations) ? data.citations : [];
+    const status = data.status || 'ok';
+    const isClarify = status === 'can_lam_ro';
+    const isNotFound = status === 'reference_not_found';
+    const isRefusal = !isClarify && !isNotFound && citations.length === 0;
+
+    const card = document.createElement('section');
+    if (isClarify) card.className = 'card info-card';
+    else if (isNotFound || isRefusal) card.className = 'card notice-card';
+    else card.className = 'card';
+
+    const echo = document.createElement('div');
+    echo.className = 'question-echo';
+    echo.textContent = 'Câu hỏi: ' + questionAsked;
+    card.appendChild(echo);
+
+    const badge = document.createElement('span');
+    if (isClarify) {
+      badge.className = 'status-badge badge-info';
+      badge.textContent = 'Cần chọn văn bản cụ thể';
+    } else if (isNotFound) {
+      badge.className = 'status-badge badge-notice';
+      badge.textContent = 'Không tìm thấy điều khoản được hỏi';
+    } else if (isRefusal) {
+      badge.className = 'status-badge badge-notice';
+      badge.textContent = 'Chưa có quy định phù hợp trong kho';
+    } else {
+      badge.className = 'status-badge badge-answered';
+      badge.textContent = 'Kết quả tra cứu có trích dẫn';
+    }
+    card.appendChild(badge);
+
+    // Nội dung trả lời — luôn escape HTML chống XSS
+    const answerEl = document.createElement('div');
+    answerEl.className = 'answer-body';
+    answerEl.innerHTML = renderSafeAnswerHtml(data.answer || '');
+    card.appendChild(answerEl);
+
+    // Nút chọn văn bản cho trạng thái can_lam_ro
+    if (isClarify && Array.isArray(data.clarificationDocs) && data.clarificationDocs.length > 0) {
+      const list = document.createElement('div');
+      list.className = 'clarify-list';
+      for (const doc of data.clarificationDocs) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'clarify-btn';
+        const strong = document.createElement('strong');
+        strong.textContent = doc.so_hieu;
+        btn.appendChild(strong);
+        const labelRest =
+          (doc.ten_ngan || doc.ten_van_ban ? ' — ' + (doc.ten_ngan || doc.ten_van_ban) : '') +
+          (doc.dieu_ten ? ' (Điều ' + doc.dieu_so + '. ' + doc.dieu_ten + ')' : '');
+        btn.appendChild(document.createTextNode(labelRest));
+        btn.addEventListener('click', () => {
+          if (inFlight) return;
+          const nextQ = buildClarificationFollowUpQuestion(questionAsked, doc);
+          textarea.value = nextQ;
+          submitQuestion(nextQ);
+        });
+        list.appendChild(btn);
+      }
+      card.appendChild(list);
+    }
+
+    // Warnings đã ánh xạ tiếng Việt thân thiện (ẩn mã không nhận ra)
+    const friendlyWarnings = mapWarningsForDisplay(data.warnings);
+    if (friendlyWarnings.length > 0) {
+      const wBox = document.createElement('div');
+      wBox.className = 'warnings-box';
+      const wTitle = document.createElement('strong');
+      wTitle.textContent = 'Lưu ý khi đối chiếu:';
+      wBox.appendChild(wTitle);
+      const ul = document.createElement('ul');
+      for (const msg of friendlyWarnings) {
+        const li = document.createElement('li');
+        li.textContent = msg;
+        ul.appendChild(li);
+      }
+      wBox.appendChild(ul);
+      card.appendChild(wBox);
+    }
+
+    // Danh sách thẻ citations có quote mở rộng / thu gọn
+    if (citations.length > 0) {
+      const citSec = document.createElement('div');
+      citSec.className = 'citations-section';
+      const h2 = document.createElement('h2');
+      h2.textContent = 'Trích dẫn nguyên văn (' + citations.length + ')';
+      citSec.appendChild(h2);
+
+      citations.forEach((cit, idx) => {
+        const cCard = document.createElement('div');
+        cCard.className = 'citation-card';
+
+        const title = document.createElement('div');
+        title.className = 'citation-title';
+        title.textContent = formatCitationTitle(cit);
+        cCard.appendChild(title);
+
+        const details = document.createElement('details');
+        if (idx === 0) details.open = true;
+        const summary = document.createElement('summary');
+        summary.textContent = 'Xem / thu gọn trích dẫn nguyên văn';
+        const bq = document.createElement('blockquote');
+        bq.className = 'citation-quote';
+        bq.textContent = cit.quote || '';
+        details.appendChild(summary);
+        details.appendChild(bq);
+        cCard.appendChild(details);
+
+        citSec.appendChild(cCard);
+      });
+
+      card.appendChild(citSec);
+    }
+
+    // Phản hồi 👍/👎 + ô ghi chú
+    attachFeedbackWidget(card, data.chatLogId);
+
+    resultArea.appendChild(card);
+  }
+
+  async function submitQuestion(rawQuestion) {
+    const q = String(rawQuestion || '').trim();
+    if (!q || inFlight) return;
+
+    setBusy(true);
+    try {
+      const res = await fetch('/api/legal/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: q })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        renderErrorCard('Phiên đăng nhập đã hết hạn. Vui lòng tải lại trang và đăng nhập lại.');
+        return;
+      }
+      if (!res.ok) {
+        renderErrorCard((data.error && data.error.message) || ('Yêu cầu thất bại (mã ' + res.status + ').'));
+        return;
+      }
+      renderResult(q, data);
+    } catch {
+      renderErrorCard('Không kết nối được tới máy chủ. Vui lòng kiểm tra mạng và thử lại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitQuestion(textarea.value);
+  });
+
+  // Enter gửi, Shift+Enter xuống dòng
+  textarea.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      submitQuestion(textarea.value);
+    }
+  });
+
+  loadCurrentUser();
+})();
+</script>
+</body>
+</html>

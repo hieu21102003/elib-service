@@ -139,6 +139,7 @@ export interface LegalChatResult {
   gateBranch: GateBranch;
   mode?: LegalChatMode;
   model?: string | null;
+  chatLogId?: number | null;
   rejectedCitationsCount: number;
   clarificationDocs?: ClarificationDocOption[];
   debug?: {
@@ -1143,12 +1144,13 @@ async function persistChatLog(
     model: string | null;
     latencyMs: number;
   }
-): Promise<void> {
+): Promise<number | null> {
   try {
-    await pool.query(
+    const res = await pool.query<{ id: string | number }>(
       `INSERT INTO legal_chat_logs
          (user_id, question, answer, found, citations, retrieved_chunks, model, latency_ms)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6::bigint[], $7, $8)`,
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6::bigint[], $7, $8)
+       RETURNING id`,
       [
         entry.userId,
         entry.question,
@@ -1160,8 +1162,12 @@ async function persistChatLog(
         entry.latencyMs,
       ]
     );
+    const rawId = res.rows[0]?.id;
+    const parsedId = rawId !== undefined ? Number(rawId) : Number.NaN;
+    return Number.isInteger(parsedId) && parsedId > 0 ? parsedId : null;
   } catch {
     // Không làm hỏng phản hồi người dùng nếu bảng log không khả dụng trong mock tối giản
+    return null;
   }
 }
 
@@ -1455,8 +1461,9 @@ export async function chatLegal(
   };
   opts.onLog?.(logEntry);
 
+  let chatLogId: number | null = null;
   if (!opts.skipDbLog) {
-    await persistChatLog(opts.pool, {
+    chatLogId = await persistChatLog(opts.pool, {
       userId: opts.userId ?? null,
       question: cleanQuestion,
       answer,
@@ -1479,6 +1486,7 @@ export async function chatLegal(
     gateBranch,
     mode,
     model: usedModel,
+    chatLogId,
     rejectedCitationsCount: rejectedDetails.length,
     ...(retrieved.clarificationDocs ? { clarificationDocs: retrieved.clarificationDocs } : {}),
   };
