@@ -96,6 +96,8 @@ export function registerLegalRoutes(
               model: entry.model,
               usage: entry.usage,
               latencyMs: entry.latencyMs,
+              llmRetryCount: entry.llmRetryCount,
+              llmAttempts: entry.llmAttempts,
             },
             'legal chat completed'
           );

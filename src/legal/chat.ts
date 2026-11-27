@@ -21,6 +21,7 @@ import {
 // Luôn cấu hình qua biến môi trường LEGAL_CHAT_MODEL.
 export const DEFAULT_LEGAL_CHAT_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_LEGAL_CHAT_TEMPERATURE = 0.1;
+export const DEFAULT_LEGAL_CHAT_TIMEOUT_MS = 15_000;
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 export interface LlmCitationDraft {
@@ -47,10 +48,19 @@ export interface LlmGenerateRequest {
   temperature: number;
 }
 
+export interface LlmAttemptMetric {
+  attempt: number;
+  durationMs: number;
+  httpStatus?: number;
+  error?: string;
+}
+
 export interface LlmGenerateResponse {
   output: LlmStructuredOutput;
   usage: LlmTokenUsage;
   model: string;
+  retryCount?: number;
+  attempts?: LlmAttemptMetric[];
 }
 
 /** Giao diện LLM để thay thế bằng bản giả trong unit/integration test. */
@@ -94,6 +104,8 @@ export interface LegalChatLogEntry {
   model: string | null;
   usage: LlmTokenUsage;
   latencyMs: number;
+  llmRetryCount: number;
+  llmAttempts: LlmAttemptMetric[];
 }
 
 export interface LegalChatResult {
@@ -111,6 +123,8 @@ export interface LegalChatResult {
     signals: RetrieveSignals;
     chunks: RetrievedLegalChunk[];
     rejectedCitations?: RejectedCitationDetail[];
+    llmRetryCount?: number;
+    llmAttempts?: LlmAttemptMetric[];
   };
 }
 
@@ -156,9 +170,18 @@ export function loadLegalSystemPrompt(): string {
 
 // --- 2. Chuẩn hóa & dựng ngữ cảnh + template cổng ---
 
+/**
+ * Chuẩn hóa chuỗi cho so khớp quote nguyên văn (Bước 4):
+ * - Chuẩn hóa Unicode NFC
+ * - Bỏ ký hiệu tham chiếu chú thích dạng `[n]` (vd `[4]`, `[5]`) ở cả hai phía
+ * - Bỏ ngoặc kép bao ngoài (nếu LLM bọc quote trong `"..."` / `“...”`)
+ * - Gộp khoảng trắng liên tiếp và trim
+ * KHÔNG bỏ bất kỳ ký tự nào khác.
+ */
 export function normalizeQuoteForMatch(text: string): string {
   return text
     .normalize('NFC')
+    .replace(/\[\d+\]/g, '')
     .replace(/^[\s"“”'‘’]+|[\s"“”'‘’]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -433,7 +456,7 @@ export class GeminiChatClient implements LlmClient {
     this.model = (opts.model ?? DEFAULT_LEGAL_CHAT_MODEL).trim();
     this.thinkingBudget = opts.thinkingBudget;
     this.maxRetries = opts.maxRetries ?? 2;
-    this.timeoutMs = opts.timeoutMs ?? 30_000;
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_LEGAL_CHAT_TIMEOUT_MS;
     this.fetchImpl = opts.fetchImpl ?? fetch;
   }
 
@@ -464,6 +487,7 @@ export class GeminiChatClient implements LlmClient {
       generationConfig,
     };
 
+    const attempts: LlmAttemptMetric[] = [];
     let lastErr: Error | null = null;
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       if (attempt > 0) {
@@ -471,6 +495,7 @@ export class GeminiChatClient implements LlmClient {
         await new Promise((r) => setTimeout(r, delayMs));
       }
 
+      const tAttempt = Date.now();
       let res: Response;
       try {
         res = await this.fetchImpl(url, {
@@ -483,13 +508,17 @@ export class GeminiChatClient implements LlmClient {
           body: JSON.stringify(body),
         });
       } catch (err) {
+        const durationMs = Date.now() - tAttempt;
+        const msg = err instanceof Error ? err.message : String(err);
+        attempts.push({ attempt: attempt + 1, durationMs, error: `timeout_or_network:${msg}` });
         lastErr = new Error(
-          `Gemini Chat API lỗi kết nối/timeout (${this.timeoutMs}ms): ${err instanceof Error ? err.message : String(err)}`
+          `Gemini Chat API lỗi kết nối/timeout (${this.timeoutMs}ms, lần ${attempt + 1}): ${msg}`
         );
         continue;
       }
 
       if (res.ok) {
+        const durationMs = Date.now() - tAttempt;
         const data = (await res.json()) as {
           candidates?: Array<{
             content?: {
@@ -511,6 +540,7 @@ export class GeminiChatClient implements LlmClient {
           .trim();
 
         if (!rawText) {
+          attempts.push({ attempt: attempt + 1, durationMs, httpStatus: res.status, error: 'empty_response' });
           throw new Error(`Gemini (${this.model}) trả về nội dung rỗng.`);
         }
 
@@ -518,6 +548,7 @@ export class GeminiChatClient implements LlmClient {
         try {
           parsedJson = JSON.parse(rawText);
         } catch (err) {
+          attempts.push({ attempt: attempt + 1, durationMs, httpStatus: res.status, error: 'invalid_json' });
           throw new Error(
             `Gemini (${this.model}) trả về JSON không hợp lệ: ${err instanceof Error ? err.message : String(err)}`
           );
@@ -539,6 +570,8 @@ export class GeminiChatClient implements LlmClient {
         const candTokens = Number(data.usageMetadata?.candidatesTokenCount ?? 0);
         const thoughtTokens = Number(data.usageMetadata?.thoughtsTokenCount ?? 0);
 
+        attempts.push({ attempt: attempt + 1, durationMs, httpStatus: res.status });
+
         return {
           output,
           usage: {
@@ -546,10 +579,14 @@ export class GeminiChatClient implements LlmClient {
             outputTokens: candTokens + thoughtTokens,
           },
           model: this.model,
+          retryCount: attempts.length - 1,
+          attempts,
         };
       }
 
+      const durationMs = Date.now() - tAttempt;
       const errText = await res.text().catch(() => '');
+      attempts.push({ attempt: attempt + 1, durationMs, httpStatus: res.status, error: `http_${res.status}` });
       const safeErr = new Error(`Gemini Chat API lỗi HTTP ${res.status}: ${errText.slice(0, 300)}`);
       lastErr = safeErr;
       if (res.status === 429 || res.status >= 500) {
@@ -573,7 +610,15 @@ export function createGeminiChatClientFromEnv(env: NodeJS.ProcessEnv = process.e
       thinkingBudget = n;
     }
   }
-  return new GeminiChatClient({ apiKey, model, thinkingBudget });
+  const rawTimeout = env.LEGAL_CHAT_TIMEOUT_MS?.trim();
+  let timeoutMs = DEFAULT_LEGAL_CHAT_TIMEOUT_MS;
+  if (rawTimeout) {
+    const t = Number.parseInt(rawTimeout, 10);
+    if (Number.isFinite(t) && t > 0) {
+      timeoutMs = t;
+    }
+  }
+  return new GeminiChatClient({ apiKey, model, thinkingBudget, timeoutMs });
 }
 
 /** Fake LLM mặc định dùng cho CLI `--fake-llm` và test không gọi mạng. */
@@ -717,6 +762,8 @@ export async function chatLegal(
   let gateBranch: GateBranch = 'd';
   let usedModel: string | null = null;
   let rejectedDetails: RejectedCitationDetail[] = [];
+  let llmRetryCount = 0;
+  let llmAttempts: LlmAttemptMetric[] = [];
 
   // --- CỔNG QUYẾT ĐỊNH ---
   if (signals.status === 'reference_not_found') {
@@ -748,6 +795,8 @@ export async function chatLegal(
 
     usage = llmRes.usage;
     usedModel = llmRes.model;
+    llmRetryCount = llmRes.retryCount ?? 0;
+    llmAttempts = llmRes.attempts ?? [];
 
     // --- KIỂM TRA SAU KHI SINH (BẮT BUỘC trong code) ---
     const check = verifyCitations(llmRes.output.citations, chunks);
@@ -787,6 +836,8 @@ export async function chatLegal(
     model: usedModel,
     usage,
     latencyMs,
+    llmRetryCount,
+    llmAttempts,
   };
   opts.onLog?.(logEntry);
 
@@ -821,6 +872,8 @@ export async function chatLegal(
       signals,
       chunks,
       ...(rejectedDetails.length > 0 ? { rejectedCitations: rejectedDetails } : {}),
+      llmRetryCount,
+      llmAttempts,
     };
   }
 

@@ -30,10 +30,16 @@ questions:
     group: in_scope_direct
     question: "điểm c khoản 2 điều 19 luật đường sắt"
     expect: answered
+    # Khoản 2 Điều 19 có thật 4 điểm a, b, c, d trong chunk #d19 (level=dieu, chưa tách đến cấp Điểm).
+    # Đáp án chính trích đủ Điều 19 Khoản 2 Điểm c; chấp nhận trích đến cấp Khoản 2 nếu quote nguyên văn đúng Điểm c.
     expected_citations:
-      - dieu: "19"
-        khoan: "2"
-        diem: "c"
+      primary:
+        - dieu: "19"
+          khoan: "2"
+          diem: "c"
+      acceptable:
+        - dieu: "19"
+          khoan: "2"
 
   - id: Q05
     group: reference_not_found
@@ -49,9 +55,15 @@ questions:
     group: in_scope_semantic
     question: "Ai định giá dịch vụ điều hành giao thông vận tải đường sắt?"
     expect: answered
+    # Điều 46 Khoản 6 là quy định trực tiếp trong Luật Đường sắt (đầy đủ cả 3 chủ thể);
+    # Điều 56 Khoản 3 sửa Phụ lục Luật Giá là đáp án chấp nhận được.
     expected_citations:
-      - dieu: "56"
-        khoan: "3"
+      primary:
+        - dieu: "46"
+          khoan: "6"
+      acceptable:
+        - dieu: "56"
+          khoan: "3"
 
   - id: Q08
     group: in_scope_semantic

@@ -8,7 +8,10 @@ import { createApp } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 import {
   chatLegal,
+  createGeminiChatClientFromEnv,
+  DEFAULT_LEGAL_CHAT_TIMEOUT_MS,
   FakeLlmClient,
+  GeminiChatClient,
   loadLegalSystemPrompt,
   normalizeQuoteForMatch,
   verifyCitations,
@@ -104,15 +107,52 @@ describe('L2.4 Prompt, Quote Normalization & CLI/Eval helpers', () => {
     expect(prompt).toContain('PROMPT INJECTION');
   });
 
-  it('normalizeQuoteForMatch chuẩn hóa NFC, bỏ ngoặc kép bao ngoài và gộp khoảng trắng', () => {
+  it('normalizeQuoteForMatch chuẩn hóa NFC, bỏ ký hiệu chú thích [n] ở hai phía, không bỏ ký tự khác; quote bịa vẫn bị loại', () => {
     const nfd = 'Bo\u0323\u0302 Xa\u0302y du\u031b\u0323ng'.normalize('NFD');
     const nfc = 'Bộ Xây dựng'.normalize('NFC');
     expect(normalizeQuoteForMatch(`  “${nfd}   tổ   chức”  `)).toBe(
       normalizeQuoteForMatch(`${nfc} tổ chức`)
     );
+
+    // Mục 1 (L2.5): bỏ [n] ở cả 2 phía -> quote thiếu "[5]" vẫn hợp lệ; quote sửa/bịa chữ vẫn bị loại
+    const chunkWithFootnote: RetrievedLegalChunk = {
+      ...SAMPLE_CHUNK_19,
+      content:
+        '2. Quy hoạch tuyến đường sắt, ga đường sắt:\n' +
+        'a) Quy hoạch tuyến đường sắt, ga đường sắt là quy hoạch chi tiết ngành[5], cụ thể hóa quy hoạch tổng thể quốc gia;',
+      cau_truc: { '2': ['a'] },
+    };
+    const resMatch = verifyCitations(
+      [
+        {
+          chunk: 1,
+          khoan: '2',
+          diem: 'a',
+          quote: 'Quy hoạch tuyến đường sắt, ga đường sắt là quy hoạch chi tiết ngành, cụ thể hóa quy hoạch tổng thể quốc gia',
+        },
+        {
+          chunk: 1,
+          khoan: '2',
+          diem: 'a',
+          quote: 'Quy hoạch tuyến đường sắt, ga đường sắt là quy hoạch chi tiết ngành[5], cụ thể hóa quy hoạch tổng thể quốc gia',
+        },
+        {
+          chunk: 1,
+          khoan: '2',
+          diem: 'a',
+          quote: 'Quy hoạch tuyến đường sắt, ga đường sắt là quy hoạch chi tiết bịa đặt, cụ thể hóa quy hoạch tổng thể quốc gia',
+        },
+      ],
+      [chunkWithFootnote]
+    );
+    expect(resMatch.verified).toHaveLength(1); // 2 quote hợp lệ trên trùng chuẩn hóa -> khử trùng còn 1
+    expect(resMatch.rejected).toHaveLength(1);
+    expect(resMatch.rejected[0].reason).toBe('quote_khong_khop_nguyen_van');
+    // Không bỏ dấu câu hay chữ khác (ví dụ dấu phẩy hoặc ngoặc không phải [\d+])
+    expect(normalizeQuoteForMatch('cụ thể, (a) [abc]')).toBe('cụ thể, (a) [abc]');
   });
 
-  it('parseLegalChatArgs và parseEvalQuestionsYaml hoạt động chuẩn (gồm ca Q12 Luật Xây dựng)', () => {
+  it('parseLegalChatArgs và parseEvalQuestionsYaml hỗ trợ primary + acceptable (Q04, Q07) và ca Q12 Luật Xây dựng', () => {
     expect(parseLegalChatArgs(['Điều 9', '--json', '--fake-llm', '--debug'])).toEqual({
       question: 'Điều 9',
       json: true,
@@ -125,10 +165,123 @@ describe('L2.4 Prompt, Quote Normalization & CLI/Eval helpers', () => {
     const yamlText = readFileSync(path.resolve(process.cwd(), 'eval', 'legal-questions.yaml'), 'utf8');
     const items = parseEvalQuestionsYaml(yamlText);
     expect(items.length).toBeGreaterThanOrEqual(10);
+
+    const q04 = items.find((q) => q.id === 'Q04');
+    expect(q04?.expected_citations).toEqual({
+      primary: [{ dieu: '19', khoan: '2', diem: 'c' }],
+      acceptable: [{ dieu: '19', khoan: '2' }],
+    });
+
+    const q07 = items.find((q) => q.id === 'Q07');
+    expect(q07?.expected_citations).toEqual({
+      primary: [{ dieu: '46', khoan: '6' }],
+      acceptable: [{ dieu: '56', khoan: '3' }],
+    });
+
     const qXd = items.find((q) => q.question.includes('giấy phép xây dựng'));
     expect(qXd).toBeDefined();
     expect(qXd?.expect).toBe('refused');
     expect(qXd?.note).toContain('medium');
+  });
+
+  it('Mục 3: evaluateCase chấp nhận primary và acceptable, từ chối khi không khớp cả hai', () => {
+    const q07 = {
+      id: 'Q07',
+      group: 'in_scope_semantic',
+      question: 'Ai định giá dịch vụ điều hành giao thông vận tải đường sắt?',
+      expect: 'answered' as const,
+      expected_citations: {
+        primary: [{ dieu: '46', khoan: '6' }],
+        acceptable: [{ dieu: '56', khoan: '3' }],
+      },
+    };
+    const baseRes = {
+      answer: 'Bộ Xây dựng định giá tối đa.',
+      confidence: 'high' as const,
+      status: 'ok' as const,
+      warnings: [],
+      usage: { inputTokens: 100, outputTokens: 20 },
+      latencyMs: 500,
+      gateBranch: 'd' as const,
+      rejectedCitationsCount: 0,
+    };
+
+    const rPrimary = evaluateCase(q07, {
+      ...baseRes,
+      citations: [{ so_hieu: '95/2025/QH15', ten_van_ban: 'Luật Đường sắt', dieu: '46', khoan: '6', quote: 'Bộ Xây dựng' }],
+    });
+    expect(rPrimary.passed).toBe(true);
+    expect(rPrimary.citationMatchTier).toBe('primary');
+
+    const rAcceptable = evaluateCase(q07, {
+      ...baseRes,
+      citations: [{ so_hieu: '95/2025/QH15', ten_van_ban: 'Luật Đường sắt', dieu: '56', khoan: '3', quote: 'Bộ Xây dựng' }],
+    });
+    expect(rAcceptable.passed).toBe(true);
+    expect(rAcceptable.citationMatchTier).toBe('acceptable');
+
+    const rWrong = evaluateCase(q07, {
+      ...baseRes,
+      citations: [{ so_hieu: '95/2025/QH15', ten_van_ban: 'Luật Đường sắt', dieu: '1', khoan: '1', quote: 'Phạm vi' }],
+    });
+    expect(rWrong.passed).toBe(false);
+    expect(rWrong.citationMatchTier).toBe('none');
+  });
+
+  it('Mục 5: GeminiChatClient ghi nhận số lần retry và thời gian từng lần, mặc định LEGAL_CHAT_TIMEOUT_MS=15000', async () => {
+    expect(DEFAULT_LEGAL_CHAT_TIMEOUT_MS).toBe(15_000);
+    const fromEnv = createGeminiChatClientFromEnv({
+      GEMINI_API_KEY: 'test-key-never-logged',
+      LEGAL_CHAT_TIMEOUT_MS: '12345',
+    });
+    expect(fromEnv.model).toBeTruthy();
+
+    let callNum = 0;
+    const fakeFetch: typeof fetch = async () => {
+      callNum += 1;
+      if (callNum === 1) {
+        return new Response('temporary overload', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      insufficient: false,
+                      answer: 'OK',
+                      citations: [{ chunk: 1, quote: 'Bộ Xây dựng tổ chức lập' }],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 15 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const client = new GeminiChatClient({
+      apiKey: 'test-key',
+      model: 'gemini-3.1-flash-lite',
+      maxRetries: 2,
+      timeoutMs: 5000,
+      fetchImpl: fakeFetch,
+    });
+    const res = await client.generate({
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      temperature: 0.1,
+    });
+    expect(res.retryCount).toBe(1);
+    expect(res.attempts).toHaveLength(2);
+    expect(res.attempts![0].httpStatus).toBe(503);
+    expect(res.attempts![1].httpStatus).toBe(200);
+    expect(res.attempts![0].durationMs).toBeGreaterThanOrEqual(0);
   });
 });
 

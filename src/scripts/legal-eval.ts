@@ -32,12 +32,19 @@ export interface EvalExpectedCitation {
   diem?: string;
 }
 
+export interface EvalTieredCitations {
+  primary: EvalExpectedCitation[];
+  acceptable?: EvalExpectedCitation[];
+}
+
+export type EvalExpectedCitationsSpec = EvalExpectedCitation[] | EvalTieredCitations;
+
 export interface EvalQuestionItem {
   id: string;
   group: string;
   question: string;
   expect: EvalExpectation;
-  expected_citations?: EvalExpectedCitation[];
+  expected_citations?: EvalExpectedCitationsSpec;
   note?: string;
 }
 
@@ -51,22 +58,42 @@ function unquoteYaml(val: string): string {
 
 /**
  * Bộ đọc YAML gọn nhẹ dành riêng cho cấu trúc `eval/legal-questions.yaml` (không cần thêm dependency).
+ * Hỗ trợ cả hai dạng `expected_citations`:
+ *   - danh sách phẳng `[{ dieu, khoan?, diem? }]`
+ *   - phân tầng `{ primary: [...], acceptable?: [...] }`
  */
 export function parseEvalQuestionsYaml(yamlText: string): EvalQuestionItem[] {
   const lines = yamlText.replace(/\r\n/g, '\n').split('\n');
   const items: EvalQuestionItem[] = [];
   let current: Partial<EvalQuestionItem> | null = null;
   let inExpectedCitations = false;
+  let citationSubKey: 'flat' | 'primary' | 'acceptable' | null = null;
   let currentCitation: Partial<EvalExpectedCitation> | null = null;
 
   const flushCitation = () => {
     if (current && currentCitation && currentCitation.dieu) {
-      current.expected_citations = current.expected_citations ?? [];
-      current.expected_citations.push({
+      const cit: EvalExpectedCitation = {
         dieu: currentCitation.dieu,
         ...(currentCitation.khoan ? { khoan: currentCitation.khoan } : {}),
         ...(currentCitation.diem ? { diem: currentCitation.diem } : {}),
-      });
+      };
+      if (citationSubKey === 'primary' || citationSubKey === 'acceptable') {
+        const tiered: EvalTieredCitations =
+          current.expected_citations && !Array.isArray(current.expected_citations)
+            ? current.expected_citations
+            : { primary: [] };
+        if (citationSubKey === 'primary') {
+          tiered.primary.push(cit);
+        } else {
+          tiered.acceptable = tiered.acceptable ?? [];
+          tiered.acceptable.push(cit);
+        }
+        current.expected_citations = tiered;
+      } else {
+        const arr = Array.isArray(current.expected_citations) ? current.expected_citations : [];
+        arr.push(cit);
+        current.expected_citations = arr;
+      }
     }
     currentCitation = null;
   };
@@ -85,6 +112,7 @@ export function parseEvalQuestionsYaml(yamlText: string): EvalQuestionItem[] {
     }
     current = null;
     inExpectedCitations = false;
+    citationSubKey = null;
   };
 
   for (const rawLine of lines) {
@@ -103,32 +131,48 @@ export function parseEvalQuestionsYaml(yamlText: string): EvalQuestionItem[] {
 
     if (!current) continue;
 
-    // Bắt đầu mảng expected_citations
+    // Bắt đầu khối expected_citations
     if (/^\s{4}expected_citations\s*:\s*$/.test(rawLine)) {
       inExpectedCitations = true;
-      current.expected_citations = [];
+      citationSubKey = 'flat';
       continue;
     }
 
     if (inExpectedCitations) {
-      const mCitStart = /^\s{6}-\s+([a-zA-Z_]+)\s*:\s*(.*)$/.exec(rawLine);
-      if (mCitStart) {
-        flushCitation();
-        currentCitation = {};
-        const [, k, v] = mCitStart;
-        (currentCitation as Record<string, string>)[k] = unquoteYaml(v);
-        continue;
-      }
-      const mCitField = /^\s{8,}([a-zA-Z_]+)\s*:\s*(.*)$/.exec(rawLine);
-      if (mCitField && currentCitation) {
-        const [, k, v] = mCitField;
-        (currentCitation as Record<string, string>)[k] = unquoteYaml(v);
-        continue;
-      }
+      const indent = rawLine.search(/\S/);
       // Thoát khối expected_citations khi thụt lề trở lại <= 4
-      if (rawLine.search(/\S/) <= 4) {
+      if (indent <= 4) {
         flushCitation();
         inExpectedCitations = false;
+        citationSubKey = null;
+      } else {
+        // Nhánh phân tầng: "      primary:" hoặc "      acceptable:"
+        const mTier = /^\s{6}(primary|acceptable)\s*:\s*$/.exec(rawLine);
+        if (mTier) {
+          flushCitation();
+          citationSubKey = mTier[1] as 'primary' | 'acceptable';
+          if (!current.expected_citations || Array.isArray(current.expected_citations)) {
+            current.expected_citations = { primary: [] };
+          }
+          continue;
+        }
+        // Bắt đầu 1 mục citation (indent 6 cho dạng phẳng hoặc indent 8 cho dạng primary/acceptable)
+        const mCitStart = /^\s{6,10}-\s+([a-zA-Z_]+)\s*:\s*(.*)$/.exec(rawLine);
+        if (mCitStart) {
+          flushCitation();
+          currentCitation = {};
+          const [, k, v] = mCitStart;
+          (currentCitation as Record<string, string>)[k] = unquoteYaml(v);
+          continue;
+        }
+        // Trường tiếp theo của citation đang mở
+        const mCitField = /^\s{8,14}([a-zA-Z_]+)\s*:\s*(.*)$/.exec(rawLine);
+        if (mCitField && currentCitation) {
+          const [, k, v] = mCitField;
+          (currentCitation as Record<string, string>)[k] = unquoteYaml(v);
+          continue;
+        }
+        continue;
       }
     }
 
@@ -150,6 +194,7 @@ export interface EvalCaseOutcome {
   expect: EvalExpectation;
   actual: EvalExpectation;
   passed: boolean;
+  citationMatchTier?: 'primary' | 'acceptable' | 'none';
   reason?: string;
   gateBranch: string;
   status: string;
@@ -158,6 +203,21 @@ export interface EvalCaseOutcome {
   rejectedCitationsCount: number;
   usage: { inputTokens: number; outputTokens: number };
   latencyMs: number;
+}
+
+function matchesCitationList(
+  expectedList: EvalExpectedCitation[],
+  actualCitations: LegalChatResult['citations']
+): boolean {
+  if (expectedList.length === 0) return false;
+  return expectedList.every((exp) =>
+    actualCitations.some((c) => {
+      if (c.dieu.toLowerCase() !== exp.dieu.toLowerCase()) return false;
+      if (exp.khoan && (c.khoan ?? '').toLowerCase() !== exp.khoan.toLowerCase()) return false;
+      if (exp.diem && (c.diem ?? '').toLowerCase() !== exp.diem.toLowerCase()) return false;
+      return true;
+    })
+  );
 }
 
 export function evaluateCase(item: EvalQuestionItem, res: LegalChatResult): EvalCaseOutcome {
@@ -172,20 +232,33 @@ export function evaluateCase(item: EvalQuestionItem, res: LegalChatResult): Eval
 
   let passed = actual === item.expect;
   let reason: string | undefined;
+  let citationMatchTier: 'primary' | 'acceptable' | 'none' | undefined;
+
   if (!passed) {
     reason = `expect=${item.expect}, actual=${actual}`;
-  } else if (item.expect === 'answered' && item.expected_citations && item.expected_citations.length > 0) {
-    const matchedAll = item.expected_citations.every((exp) =>
-      res.citations.some((c) => {
-        if (c.dieu.toLowerCase() !== exp.dieu.toLowerCase()) return false;
-        if (exp.khoan && (c.khoan ?? '').toLowerCase() !== exp.khoan.toLowerCase()) return false;
-        if (exp.diem && (c.diem ?? '').toLowerCase() !== exp.diem.toLowerCase()) return false;
-        return true;
-      })
-    );
-    if (!matchedAll) {
-      passed = false;
-      reason = `missing expected_citation (${JSON.stringify(item.expected_citations)})`;
+  } else if (item.expect === 'answered' && item.expected_citations) {
+    if (Array.isArray(item.expected_citations)) {
+      if (item.expected_citations.length > 0) {
+        if (matchesCitationList(item.expected_citations, res.citations)) {
+          citationMatchTier = 'primary';
+        } else {
+          passed = false;
+          citationMatchTier = 'none';
+          reason = `missing expected_citation (${JSON.stringify(item.expected_citations)})`;
+        }
+      }
+    } else {
+      const { primary, acceptable = [] } = item.expected_citations;
+      if (matchesCitationList(primary, res.citations)) {
+        citationMatchTier = 'primary';
+      } else if (acceptable.length > 0 && matchesCitationList(acceptable, res.citations)) {
+        citationMatchTier = 'acceptable';
+        reason = 'matched acceptable_citation';
+      } else {
+        passed = false;
+        citationMatchTier = 'none';
+        reason = `missing primary/acceptable citation (${JSON.stringify(item.expected_citations)})`;
+      }
     }
   }
 
@@ -196,6 +269,7 @@ export function evaluateCase(item: EvalQuestionItem, res: LegalChatResult): Eval
     expect: item.expect,
     actual,
     passed,
+    ...(citationMatchTier ? { citationMatchTier } : {}),
     ...(reason ? { reason } : {}),
     gateBranch: res.gateBranch,
     status: res.status,
