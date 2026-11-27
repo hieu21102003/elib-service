@@ -18,7 +18,8 @@ export const VALID_TRANG_THAI = [
 ] as const;
 
 export type TrangThai = (typeof VALID_TRANG_THAI)[number];
-export type LegalChunkLevel = 'dieu' | 'khoan' | 'diem' | 'phu_luc' | 'can_cu';
+export const VALID_LEGAL_CHUNK_LEVELS = ['dieu', 'khoan', 'diem', 'phu_luc', 'can_cu'] as const;
+export type LegalChunkLevel = (typeof VALID_LEGAL_CHUNK_LEVELS)[number];
 
 export const LegalFrontmatterSchema = z.object({
   so_hieu: z.string().min(1),
@@ -32,6 +33,7 @@ export const LegalFrontmatterSchema = z.object({
   trang_thai: z.enum(VALID_TRANG_THAI),
   sua_doi_van_ban: z.array(z.string()).optional().default([]),
   bi_danh: z.array(z.string()).optional().default([]),
+  phu_luc_khong_nap: z.array(z.string()).optional().default([]),
   nguon: z.string().optional(),
   nguon_url: z.string().optional(),
   fixture: z.boolean().optional().default(false),
@@ -86,9 +88,25 @@ export interface IngestGateOptions {
   env?: NodeJS.ProcessEnv;
 }
 
+export interface SkippedChunkMeta {
+  chunkKey: string;
+  level: LegalChunkLevel;
+  headingPath: string;
+  chars: number;
+  estTokens: number;
+}
+
+export interface IngestSkipMetadata {
+  skipLevels: LegalChunkLevel[];
+  skippedChunks: SkippedChunkMeta[];
+  phuLucKhongNap: string[];
+}
+
 export interface IngestRunOptions extends IngestGateOptions {
   dryRun?: boolean;
   rebuild?: boolean;
+  /** Bỏ qua các chunk thuộc level chỉ định (vd ['phu_luc']) trước khi kiểm tra token và embed. Ghi tường minh vào log và metadata. */
+  skipLevels?: LegalChunkLevel[];
 }
 
 export interface IngestFileResult {
@@ -101,6 +119,9 @@ export interface IngestFileResult {
   chunkCount: number;
   levelCounts: Record<LegalChunkLevel, number>;
   autoSplitArticles: string[];
+  skippedLevels: LegalChunkLevel[];
+  skippedChunks: SkippedChunkMeta[];
+  ingestMetadata: IngestSkipMetadata;
   totalEmbedTokens: number;
   embedDurationMs: number;
   parsed: ParsedLegalDocument;
@@ -1333,10 +1354,89 @@ export async function enforceTokenLimitsWithAutoSplit(
   };
 }
 
+export function parseSkipLevelsArg(raw: string): LegalChunkLevel[] {
+  const parts = raw
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length > 0);
+  if (parts.length === 0) {
+    throw new Error('--skip-levels không được để trống (ví dụ: --skip-levels phu_luc)');
+  }
+  const validSet = new Set<string>(VALID_LEGAL_CHUNK_LEVELS);
+  const out: LegalChunkLevel[] = [];
+  for (const p of parts) {
+    if (!validSet.has(p)) {
+      throw new Error(
+        `Giá trị --skip-levels không hợp lệ: "${p}". Chỉ chấp nhận: ${VALID_LEGAL_CHUNK_LEVELS.join(', ')}`
+      );
+    }
+    const lv = p as LegalChunkLevel;
+    if (!out.includes(lv)) out.push(lv);
+  }
+  return out;
+}
+
+/**
+ * Lọc bỏ tường minh các chunk thuộc danh sách `skipLevels` (vd `['phu_luc']`),
+ * đồng thời đánh lại `position`, tính lại `levelCounts` và trả về danh sách chunk bị bỏ để ghi log/metadata.
+ */
+export function applySkipLevels(
+  parsed: ParsedLegalDocument,
+  skipLevels?: LegalChunkLevel[]
+): {
+  parsed: ParsedLegalDocument;
+  skippedLevels: LegalChunkLevel[];
+  skippedChunks: SkippedChunkMeta[];
+} {
+  const normalizedLevels: LegalChunkLevel[] = [];
+  for (const lv of skipLevels ?? []) {
+    if (!normalizedLevels.includes(lv)) normalizedLevels.push(lv);
+  }
+  if (normalizedLevels.length === 0) {
+    return { parsed, skippedLevels: [], skippedChunks: [] };
+  }
+
+  const skipSet = new Set<LegalChunkLevel>(normalizedLevels);
+  const kept: ParsedLegalChunk[] = [];
+  const skippedChunks: SkippedChunkMeta[] = [];
+  const levelCounts: Record<LegalChunkLevel, number> = {
+    dieu: 0,
+    khoan: 0,
+    diem: 0,
+    phu_luc: 0,
+    can_cu: 0,
+  };
+
+  for (const ch of parsed.chunks) {
+    if (skipSet.has(ch.level)) {
+      skippedChunks.push({
+        chunkKey: ch.chunkKey,
+        level: ch.level,
+        headingPath: ch.headingPath,
+        chars: ch.embedText.length,
+        estTokens: ch.tokenCount,
+      });
+      continue;
+    }
+    kept.push({ ...ch, position: kept.length });
+    levelCounts[ch.level] += 1;
+  }
+
+  return {
+    parsed: {
+      ...parsed,
+      chunks: kept,
+      levelCounts,
+    },
+    skippedLevels: normalizedLevels,
+    skippedChunks,
+  };
+}
+
 /**
  * Nạp 1 file Markdown pháp luật vào PostgreSQL (idempotent theo md_sha256 + embed_model).
  * - Nếu md_sha256 & embed_model không đổi (và không truyền `--rebuild`): bỏ qua, không gọi Embedder.
- * - Nếu thay đổi hoặc `--rebuild`: kiểm tra token thật (tự tách Điều vượt ngưỡng nếu có Khoản),
+ * - Nếu thay đổi hoặc `--rebuild`: lọc skipLevels (nếu có), kiểm tra token thật (tự tách Điều vượt ngưỡng nếu có Khoản),
  *   tạo embedding mới rồi xóa chunk cũ + ghi chunk mới trong 1 transaction.
  */
 export async function ingestLegalMarkdownFile(
@@ -1346,8 +1446,23 @@ export async function ingestLegalMarkdownFile(
   options: IngestRunOptions = {}
 ): Promise<IngestFileResult> {
   const mdText = await readFile(filePath, 'utf8');
-  const parsedRaw = parseLegalMarkdown(mdText, { ...options, filePath });
+  const parsedInitial = parseLegalMarkdown(mdText, { ...options, filePath });
+  const {
+    parsed: parsedRaw,
+    skippedLevels,
+    skippedChunks,
+  } = applySkipLevels(parsedInitial, options.skipLevels);
   const fm = parsedRaw.frontmatter;
+  const ingestMetadata: IngestSkipMetadata = {
+    skipLevels: skippedLevels,
+    skippedChunks,
+    phuLucKhongNap: [
+      ...(fm.phu_luc_khong_nap ?? []),
+      ...skippedChunks
+        .filter((s) => s.level === 'phu_luc')
+        .map((s) => `${s.chunkKey} (${s.headingPath}; ${s.chars} chars, ~${s.estTokens} est_tok) — bỏ qua bằng --skip-levels phu_luc`),
+    ],
+  };
 
   const existingRes = await pool.query<{
     id: string | number;
@@ -1372,6 +1487,9 @@ export async function ingestLegalMarkdownFile(
       chunkCount: parsedRaw.chunks.length,
       levelCounts: parsedRaw.levelCounts,
       autoSplitArticles: [],
+      skippedLevels,
+      skippedChunks,
+      ingestMetadata,
       totalEmbedTokens: 0,
       embedDurationMs: 0,
       parsed: parsedRaw,
@@ -1389,6 +1507,9 @@ export async function ingestLegalMarkdownFile(
       chunkCount: parsedRaw.chunks.length,
       levelCounts: parsedRaw.levelCounts,
       autoSplitArticles: [],
+      skippedLevels,
+      skippedChunks,
+      ingestMetadata,
       totalEmbedTokens: 0,
       embedDurationMs: 0,
       parsed: parsedRaw,
@@ -1522,6 +1643,9 @@ export async function ingestLegalMarkdownFile(
     chunkCount: parsed.chunks.length,
     levelCounts: parsed.levelCounts,
     autoSplitArticles,
+    skippedLevels,
+    skippedChunks,
+    ingestMetadata,
     totalEmbedTokens,
     embedDurationMs,
     parsed,
@@ -1575,6 +1699,17 @@ export async function ingestLegalTarget(
       `[${res.status.toUpperCase()}] ${path.basename(fp)} (so_hieu=${res.soHieu}, dev_only=${res.devOnly}) ` +
         `chunks=${res.chunkCount} (dieu=${lv.dieu}, khoan=${lv.khoan}, diem=${lv.diem}, phu_luc=${lv.phu_luc}, can_cu=${lv.can_cu})`
     );
+    if (res.skippedChunks.length > 0) {
+      const detail = res.skippedChunks
+        .map((s) => `${s.chunkKey} (${s.level}, ${s.chars} chars, ~${s.estTokens} est_tok)`)
+        .join('; ');
+      log(
+        `  [SKIP-LEVELS] ${res.soHieu}: đã bỏ qua ${res.skippedChunks.length} chunk thuộc level=[${res.skippedLevels.join(',')}]: ${detail}`
+      );
+    }
+    if (res.ingestMetadata.phuLucKhongNap.length > 0) {
+      log(`  [PHU_LUC_KHONG_NAP] ${res.soHieu}: ${res.ingestMetadata.phuLucKhongNap.join(' | ')}`);
+    }
   }
   return results;
 }

@@ -170,10 +170,10 @@ def find_docx_for_so_hieu(
     return src
 
 
-def extract_document(source_path: Path) -> ExtractedDoc:
+def extract_document(source_path: Path, exclude_pages: Any = None) -> ExtractedDoc:
     ext = source_path.suffix.lower()
     if ext == ".pdf":
-        return extract_pdf(source_path)
+        return extract_pdf(source_path, exclude_pages=exclude_pages)
     if ext == ".docx":
         return extract_docx(source_path)
     raise ValueError(f"Unsupported input file extension '{ext}' (expected .docx or .pdf)")
@@ -185,9 +185,12 @@ def convert_single_source(
     out_dir: Path,
     config: RenderConfig,
     override_so_hieu: str | None = None,
+    exclude_pages: Any = None,
 ) -> tuple[Path, dict[str, Any], list[Any], ExtractedDoc]:
     """Run full convert pipeline on a single .docx or .pdf file."""
-    extracted = extract_document(source_path)
+    pre_meta = match_metadata(source_path, meta_entries, override_so_hieu=override_so_hieu)
+    effective_exclude = exclude_pages if exclude_pages is not None else (pre_meta.get("exclude_pages") if pre_meta else None)
+    extracted = extract_document(source_path, exclude_pages=effective_exclude)
     meta = match_metadata(
         source_path,
         meta_entries,
@@ -347,11 +350,14 @@ def cmd_convert(args: argparse.Namespace) -> int:
                 out_dir,
                 config=config,
                 override_so_hieu=args.so_hieu,
+                exclude_pages=getattr(args, "exclude_pages", None),
             )
             print(
                 f"[OK] {fpath.name} -> {out_path} "
                 f"(so_hieu={meta['so_hieu']}, source={extracted.source_type}, warnings={len(warnings)})"
             )
+            if meta.get("phu_luc_khong_nap"):
+                print(f"  [PHU_LUC_KHONG_NAP] {meta['phu_luc_khong_nap']}")
             if extracted.dropped_line_stats:
                 stats_str = ", ".join(f"{k}={v}" for k, v in sorted(extracted.dropped_line_stats.items()))
                 print(f"  [DROPPED] {stats_str}")
@@ -391,6 +397,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
         source_path, priority_note = find_source_for_so_hieu(so_hieu, raw_dir, meta_entries)
         meta_entry = _find_meta_entry_for_so_hieu(so_hieu, meta_entries)
         allowed_gaps = meta_entry.get("allowed_article_gaps") if meta_entry else None
+        exclude_pages = getattr(args, "exclude_pages", None) or (
+            meta_entry.get("exclude_pages") if meta_entry else None
+        )
 
         report = validate_markdown(
             md_file,
@@ -398,6 +407,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
             max_tokens=args.max_tokens,
             chars_per_token=args.chars_per_token,
             allowed_article_gaps=allowed_gaps,
+            exclude_pages=exclude_pages,
         )
         if priority_note:
             report.metrics["source_priority_note"] = priority_note
@@ -847,6 +857,9 @@ def cmd_promote(args: argparse.Namespace) -> int:
     source_path, priority_note = find_source_for_so_hieu(doc_so_hieu, raw_dir, meta_entries)
     meta_entry = _find_meta_entry_for_so_hieu(doc_so_hieu, meta_entries)
     allowed_gaps = meta_entry.get("allowed_article_gaps") if meta_entry else None
+    exclude_pages = getattr(args, "exclude_pages", None) or (
+        meta_entry.get("exclude_pages") if meta_entry else None
+    )
 
     report = validate_markdown(
         src_md,
@@ -854,6 +867,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
         max_tokens=args.max_tokens,
         chars_per_token=args.chars_per_token,
         allowed_article_gaps=allowed_gaps,
+        exclude_pages=exclude_pages,
     )
     if priority_note:
         report.metrics["source_priority_note"] = priority_note
@@ -934,6 +948,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_conv.add_argument("--max-tokens", type=int, default=1100, help="Token threshold for splitting long Điều (default: 1100; ~1450 real tokens on long/table chunks)")
     p_conv.add_argument("--chars-per-token", type=float, default=3.5, help="Chars per token estimate (default: 3.5)")
     p_conv.add_argument("--max-table-rows", type=int, default=30, help="Max data rows per table chunk (default: 30)")
+    p_conv.add_argument("--exclude-pages", default=None, help="Explicit 1-based PDF page ranges to exclude (e.g. '196-201')")
     p_conv.set_defaults(func=cmd_convert)
 
     # validate
@@ -944,6 +959,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("--meta", default="metadata/documents.yaml", help="Optional metadata YAML for file_nguon & allowed_article_gaps")
     p_val.add_argument("--max-tokens", type=int, default=1100, help="Token threshold for WARN check (default: 1100)")
     p_val.add_argument("--chars-per-token", type=float, default=3.5, help="Chars per token estimate")
+    p_val.add_argument("--exclude-pages", default=None, help="Explicit 1-based PDF page ranges to exclude (e.g. '196-201')")
     p_val.set_defaults(func=cmd_validate)
 
     # review
@@ -997,6 +1013,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prom.add_argument("--meta", default="metadata/documents.yaml", help="Path to metadata/documents.yaml")
     p_prom.add_argument("--max-tokens", type=int, default=1100, help="Token threshold (default: 1100)")
     p_prom.add_argument("--chars-per-token", type=float, default=3.5, help="Chars per token estimate")
+    p_prom.add_argument("--exclude-pages", default=None, help="Explicit 1-based PDF page ranges to exclude (e.g. '196-201')")
     p_prom.set_defaults(func=cmd_promote)
 
     return parser

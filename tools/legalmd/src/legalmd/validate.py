@@ -165,7 +165,7 @@ def _check_frontmatter(fm: dict[str, Any] | None, err: str | None) -> CheckResul
     if fm.get("ngay_hieu_luc") is not None and not _is_valid_iso_date(fm["ngay_hieu_luc"]):
         errors.append(f"Invalid ngay_hieu_luc date '{fm['ngay_hieu_luc']}' (expected YYYY-MM-DD)")
 
-    for list_field in ("sua_doi_van_ban", "bi_danh"):
+    for list_field in ("sua_doi_van_ban", "bi_danh", "phu_luc_khong_nap"):
         if list_field in fm and fm[list_field] is not None:
             if not isinstance(fm[list_field], list) or not all(
                 isinstance(x, str) for x in fm[list_field]
@@ -1029,9 +1029,12 @@ def _independent_count_docx_articles(
     return found
 
 
+_SUP_TO_ASCII_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+
+
 def _tokenize_for_preservation(text: str) -> list[str]:
     """Normalize text to a list of lowercase alphanumeric/Vietnamese word tokens."""
-    norm = normalize_unicode(text).lower()
+    norm = normalize_unicode(text).translate(_SUP_TO_ASCII_DIGITS).lower()
     return re.findall(r"[0-9a-zà-ỹđ]+", norm)
 
 
@@ -1499,6 +1502,7 @@ def validate_markdown(
     preservation_threshold: float = 0.99,
     allowed_article_gaps: Any = None,
     source_path: str | Path | None = None,
+    exclude_pages: Any = None,
 ) -> ValidationReport:
     """Validate a rendered legal Markdown file (cross-checking against source .docx or .pdf)."""
     md_file = Path(md_path)
@@ -1569,9 +1573,11 @@ def validate_markdown(
     if src_file is not None and src_file.exists():
         ext = src_file.suffix.lower()
         if ext == ".pdf":
-            probe = probe_pdf(src_file)
+            probe = probe_pdf(src_file, exclude_pages=exclude_pages)
             metrics["source_type"] = "pdf"
             metrics["pdf_num_pages"] = probe["num_pages"]
+            if probe.get("excluded_pages"):
+                metrics["excluded_pages"] = probe["excluded_pages"]
             if probe["fail_code"] == "can_ocr_hoac_loi_font":
                 checks.append(
                     CheckResult(
@@ -1606,7 +1612,7 @@ def validate_markdown(
                         )
                     )
 
-                extracted = extract_pdf(src_file)
+                extracted = extract_pdf(src_file, exclude_pages=exclude_pages)
                 cleaned_blocks, dropped_clean = clean_blocks(
                     extracted.blocks, extracted.header_footer_texts
                 )
@@ -1627,7 +1633,9 @@ def validate_markdown(
                 metrics["dropped_line_stats"] = merged_dropped_stats
 
                 # Independent second extractor (pypdfium2)
-                pdfium_raw, pdfium_pages, outline = extract_text_pypdfium2(src_file)
+                pdfium_raw, pdfium_pages, outline = extract_text_pypdfium2(
+                    src_file, exclude_pages=exclude_pages
+                )
 
                 # Independent article count on pypdfium2 raw text
                 pdfium_articles = _independent_count_articles_from_raw_text(

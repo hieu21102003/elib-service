@@ -28,6 +28,80 @@ documents:
     sua_doi_van_ban: ["06/2017/QH14"]   # luật cũ bị thay thế
     nguon_url: "https://vanban.chinhphu.vn/?pageid=27160&docid=217349"
     bi_danh: ["Luật Đường sắt", "Luật đường sắt 2025"]
+
+  - so_hieu: "16/2026/NĐ-CP"
+    file_nguon: "16_2026_ND-CP_690179.pdf"
+    loai_van_ban: "Nghị định"
+    ten_van_ban: "Nghị định quy định chi tiết một số điều Luật Đường sắt"
+    ten_ngan: "Nghị định quy định chi tiết Luật Đường sắt"
+    co_quan_ban_hanh: "Chính phủ"
+    ngay_ban_hanh: 2026-01-14
+    ngay_hieu_luc: 2026-01-14
+    trang_thai: "con_hieu_luc"
+    sua_doi_van_ban: ["37/2019/NĐ-CP", "56/2018/NĐ-CP", "65/2018/NĐ-CP", "01/2022/NĐ-CP"]
+    nguon_url: ""
+    bi_danh: ["NĐ 16/2026", "Nghị định 16"]
+    exclude_pages: "27-201"
+    phu_luc_khong_nap:
+      - "Phụ lục V (trang 196-201): Mẫu nhãn, biểu trưng hàng nguy hiểm — trang ảnh scan không có text layer (loại tường minh)"
+      - "Phụ lục I–IV (trang 27-195, gồm Phụ lục III danh mục 3.500 chất nguy hiểm dài 160 trang ~101.967 token ước lượng) — loại tường minh khi convert phần thân và bỏ phần mở đầu Phụ lục I cuối trang 26 bằng --skip-levels phu_luc"
+
+  - so_hieu: "67/2026/NĐ-CP"
+    file_nguon: "67_2026_ND-CP_696499.pdf"
+    loai_van_ban: "Nghị định"
+    ten_van_ban: "Nghị định quy định chi tiết và biện pháp thi hành về thiết kế kỹ thuật tổng thể của dự án đầu tư xây dựng tuyến đường sắt quốc gia, tuyến đường sắt địa phương"
+    ten_ngan: "Nghị định thiết kế kỹ thuật tổng thể (FEED) dự án đường sắt"
+    co_quan_ban_hanh: "Chính phủ"
+    ngay_ban_hanh: 2026-03-04
+    ngay_hieu_luc: 2026-03-04
+    trang_thai: "het_hieu_luc_mot_phan"
+    sua_doi_van_ban: ["175/2024/NĐ-CP", "06/2021/NĐ-CP", "123/2025/NĐ-CP"]
+    nguon_url: ""
+    bi_danh: ["NĐ 67/2026", "Nghị định 67"]
+
+  - so_hieu: "123/2025/NĐ-CP"
+    file_nguon: "123_2025_ND-CP_660558.pdf"
+    loai_van_ban: "Nghị định"
+    ten_van_ban: "Nghị định quy định chi tiết về thiết kế kỹ thuật tổng thể và cơ chế đặc thù cho một số dự án đường sắt"
+    ten_ngan: "Nghị định thiết kế FEED và cơ chế đặc thù dự án đường sắt"
+    co_quan_ban_hanh: "Chính phủ"
+    ngay_ban_hanh: 2025-06-11
+    ngay_hieu_luc: 2025-06-11
+    trang_thai: "het_hieu_luc_mot_phan"
+    sua_doi_van_ban: []
+    nguon_url: ""
+    bi_danh: ["NĐ 123/2025", "Nghị định 123"]
+
+  - so_hieu: "206/2026/NĐ-CP"
+    file_nguon: "206_2026_ND-CP_457659.pdf"
+    loai_van_ban: "Nghị định"
+    ten_van_ban: "Nghị định quy định chi tiết về quản lý chi phí đầu tư xây dựng"
+    ten_ngan: "Nghị định quản lý chi phí đầu tư xây dựng"
+    co_quan_ban_hanh: "Chính phủ"
+    ngay_ban_hanh: 2026-06-15
+    ngay_hieu_luc: 2026-07-01
+    trang_thai: "con_hieu_luc"
+    sua_doi_van_ban: ["10/2021/NĐ-CP"]
+    nguon_url: ""
+    bi_danh: ["NĐ 206/2026", "Nghị định 206"]
+
+  - so_hieu: "217/2026/NĐ-CP"
+    file_nguon: "217_2026_ND-CP_696494.pdf"
+    loai_van_ban: "Nghị định"
+    ten_van_ban: "Nghị định quy định chi tiết một số điều của Luật Xây dựng về quản lý hoạt động xây dựng"
+    ten_ngan: "Nghị định quản lý hoạt động xây dựng"
+    co_quan_ban_hanh: "Chính phủ"
+    ngay_ban_hanh: 2026-06-19
+    ngay_hieu_luc: 2026-07-01
+    trang_thai: "con_hieu_luc"
+    sua_doi_van_ban: ["105/2025/NĐ-CP", "175/2024/NĐ-CP", "67/2026/NĐ-CP", "140/2025/NĐ-CP"]
+    nguon_url: ""
+    bi_danh: ["NĐ 217/2026", "Nghị định 217"]
+    phu_luc_khong_nap:
+      - "Phụ lục I (65.734 ký tự, ~18.782 token ước lượng, biểu mẫu) — bỏ qua khi ingest bằng --skip-levels phu_luc"
+      - "Phụ lục II (29.038 ký tự, ~8.297 token ước lượng, biểu mẫu) — bỏ qua khi ingest bằng --skip-levels phu_luc"
+      - "Phụ lục III (6.680 ký tự, ~1.909 token ước lượng, danh mục phân loại) — bỏ qua khi ingest bằng --skip-levels phu_luc"
+      - "Phụ lục IV (5.064 ký tự, ~1.447 token ước lượng, danh mục/bảng) — bỏ qua khi ingest bằng --skip-levels phu_luc"
     # Tùy chọn: tên file .docx trong data/raw/ nếu khác slug từ so_hieu
     # raw_file: "<ten-file>.docx"
     # Tùy chọn: danh sách số Điều được phép vắng (vd văn bản hợp nhất có Điều xóa hẳn số)

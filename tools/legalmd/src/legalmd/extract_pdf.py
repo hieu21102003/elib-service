@@ -61,6 +61,60 @@ RE_ITALIC_FONT = re.compile(r"(?:italic|oblique|\-it\b|,italic)", re.IGNORECASE)
 RE_PAGE_NUM_ONLY = re.compile(r"^\s*[-–—]?\s*\d{1,4}\s*[-–—]?\s*$")
 RE_END_OF_LINE_HYPHEN = re.compile(r"[A-Za-zÀ-ỹĐđ]-$")
 
+# Measurement-unit superscript exponent mapping (avoid mistaking m², km², cm², m³... for footnotes)
+_UNIT_SUPERSCRIPT_MAP = {"2": "²", "3": "³"}
+_RE_UNIT_BEFORE_SUP = re.compile(r"(km|cm|mm|dm|dam|hm|ha|m)$")
+_RE_PER_SEC_BEFORE_SUP = re.compile(r"/\s*s$")
+
+
+def _is_measurement_unit_before_sup(preceding_text: str, sup_text: str) -> bool:
+    """Return True when sup_text ('2' or '3') is an exponent on a preceding measurement unit."""
+    if sup_text not in _UNIT_SUPERSCRIPT_MAP:
+        return False
+    s = preceding_text.rstrip(" \t")
+    if not s:
+        return False
+    if _RE_PER_SEC_BEFORE_SUP.search(s):
+        return True
+    m = _RE_UNIT_BEFORE_SUP.search(s)
+    if not m:
+        return False
+    start_idx = m.start()
+    if start_idx > 0 and s[start_idx - 1].isalpha():
+        return False
+    return True
+
+
+def parse_page_ranges(spec: str | list[int] | set[int] | None) -> set[int]:
+    """Parse 1-based page exclusion specs like '196-201', '10,12-15', or [196, 197]."""
+    if not spec:
+        return set()
+    if isinstance(spec, (set, list, tuple)):
+        out: set[int] = set()
+        for item in spec:
+            if isinstance(item, int) and item >= 1:
+                out.add(item)
+            elif isinstance(item, str):
+                out.update(parse_page_ranges(item))
+        return out
+    out_set: set[int] = set()
+    for part in str(spec).split(","):
+        p = part.strip()
+        if not p:
+            continue
+        if "-" in p:
+            a_str, b_str = p.split("-", 1)
+            a, b = int(a_str.strip()), int(b_str.strip())
+            if a < 1 or b < a:
+                raise ValueError(f"Invalid page range '{p}' in exclude_pages='{spec}'")
+            out_set.update(range(a, b + 1))
+        else:
+            v = int(p)
+            if v < 1:
+                raise ValueError(f"Invalid page number '{p}' in exclude_pages='{spec}'")
+            out_set.add(v)
+    return out_set
+
 
 class PdfExtractionError(ValueError):
     """Raised when a PDF fails quality gating (e.g. scan or font encoding error)."""
@@ -161,7 +215,8 @@ def _group_chars_into_lines(
         txt = c.get("text", "")
         if not txt:
             continue
-        if txt.strip().isdigit() and c.get("size", body_size) <= sup_size_limit:
+        s_strip = txt.strip()
+        if s_strip and s_strip.isascii() and s_strip.isdigit() and c.get("size", body_size) <= sup_size_limit:
             sup_chars.append(c)
         else:
             normal_chars.append(c)
@@ -353,15 +408,34 @@ def _group_chars_into_lines(
                     cur_chunk_parts.append(" ")
 
             if tok["kind"] == "sup":
-                ref_label = f"[{tok['text']}]"
-                parts.append(ref_label)
-                cur_chunk_parts.append(ref_label)
-                sup_refs.append(tok["text"])
-                if cur_chunk_x0 is None:
-                    cur_chunk_x0 = tok["x0"]
-                cur_chunk_x1 = max(cur_chunk_x1, tok["x1"])
-                if still_leading_bold and bold_prefix_parts:
-                    bold_prefix_parts.append(ref_label)
+                if _is_measurement_unit_before_sup("".join(parts), tok["text"]):
+                    sup_char = _UNIT_SUPERSCRIPT_MAP[tok["text"]]
+                    # Strip stray space between unit and exponent (e.g. "m ²" -> "m²")
+                    while parts and not parts[-1].strip():
+                        parts.pop()
+                    if parts and parts[-1].endswith(" "):
+                        parts[-1] = parts[-1].rstrip(" ")
+                    while cur_chunk_parts and not cur_chunk_parts[-1].strip():
+                        cur_chunk_parts.pop()
+                    if cur_chunk_parts and cur_chunk_parts[-1].endswith(" "):
+                        cur_chunk_parts[-1] = cur_chunk_parts[-1].rstrip(" ")
+                    parts.append(sup_char)
+                    cur_chunk_parts.append(sup_char)
+                    if cur_chunk_x0 is None:
+                        cur_chunk_x0 = tok["x0"]
+                    cur_chunk_x1 = max(cur_chunk_x1, tok["x1"])
+                    if still_leading_bold and bold_prefix_parts:
+                        bold_prefix_parts.append(sup_char)
+                else:
+                    ref_label = f"[{tok['text']}]"
+                    parts.append(ref_label)
+                    cur_chunk_parts.append(ref_label)
+                    sup_refs.append(tok["text"])
+                    if cur_chunk_x0 is None:
+                        cur_chunk_x0 = tok["x0"]
+                    cur_chunk_x1 = max(cur_chunk_x1, tok["x1"])
+                    if still_leading_bold and bold_prefix_parts:
+                        bold_prefix_parts.append(ref_label)
             else:
                 ch_txt = tok["text"]
                 parts.append(ch_txt)
@@ -438,12 +512,19 @@ def _group_chars_into_lines(
     return result
 
 
-def extract_text_pypdfium2(path: str | Path) -> tuple[str, list[str], list[dict[str, Any]]]:
+def extract_text_pypdfium2(
+    path: str | Path,
+    exclude_pages: str | list[int] | set[int] | None = None,
+) -> tuple[str, list[str], list[dict[str, Any]]]:
     """Independent second PDF text & outline extractor via pypdfium2."""
+    excluded_set = parse_page_ranges(exclude_pages)
     doc = pdfium.PdfDocument(str(path))
     try:
         page_texts: list[str] = []
         for idx in range(len(doc)):
+            p_num = idx + 1
+            if p_num in excluded_set:
+                continue
             page = doc[idx]
             tp = page.get_textpage()
             txt = tp.get_text_bounded() or ""
@@ -491,10 +572,15 @@ def render_pdf_page_png(
         doc.close()
 
 
-def probe_pdf(path: str | Path, scan_char_threshold: int = 50) -> dict[str, Any]:
+def probe_pdf(
+    path: str | Path,
+    scan_char_threshold: int = 50,
+    exclude_pages: str | list[int] | set[int] | None = None,
+) -> dict[str, Any]:
     """Probe PDF text layer quality, encoding health, fonts, outline, and page 1 preview (NO conversion)."""
     pdf_path = Path(path)
-    _, _, outline = extract_text_pypdfium2(pdf_path)
+    excluded_set = parse_page_ranges(exclude_pages)
+    _, _, outline = extract_text_pypdfium2(pdf_path, exclude_pages=excluded_set)
 
     per_page: list[dict[str, Any]] = []
     suspected_scan_pages: list[int] = []
@@ -514,7 +600,24 @@ def probe_pdf(path: str | Path, scan_char_threshold: int = 50) -> dict[str, Any]
 
     with pdfplumber.open(str(pdf_path)) as pdf:
         num_pages = len(pdf.pages)
+        included_page_count = 0
         for p_idx, page in enumerate(pdf.pages, start=1):
+            if p_idx in excluded_set:
+                per_page.append(
+                    {
+                        "page": p_idx,
+                        "chars": 0,
+                        "raw_chars": 0,
+                        "images": 0,
+                        "viet_diac_ratio": 0.0,
+                        "ocr_garbage_chars": 0,
+                        "suspected_scan": False,
+                        "suspected_garbled_ocr": False,
+                        "excluded": True,
+                    }
+                )
+                continue
+            included_page_count += 1
             raw_txt = page.extract_text() or ""
             chars_list = page.chars or []
             for c in chars_list:
@@ -583,7 +686,7 @@ def probe_pdf(path: str | Path, scan_char_threshold: int = 50) -> dict[str, Any]
                 p1_lines = _group_chars_into_lines(chars_list, 1, float(page.width), body_sz)
                 first_20_lines = [ln.text for ln in p1_lines[:20] if ln.text]
 
-    has_text_layer = total_non_ws > 0 and len(suspected_scan_pages) < num_pages
+    has_text_layer = total_non_ws > 0 and len(suspected_scan_pages) < max(1, included_page_count)
     valid_viet_ratio = (total_valid_viet / total_non_ws) if total_non_ws > 0 else 0.0
     viet_diac_letter_ratio = (total_viet_diac / total_letters) if total_letters > 0 else 0.0
 
@@ -630,6 +733,7 @@ def probe_pdf(path: str | Path, scan_char_threshold: int = 50) -> dict[str, Any]
         ),
         "suspected_scan_pages": suspected_scan_pages,
         "suspected_garbled_ocr_pages": suspected_garbled_ocr_pages,
+        "excluded_pages": sorted(excluded_set),
         "has_outline": len(outline) > 0,
         "outline_count": len(outline),
         "outline_titles": [o["title"] for o in outline[:50]],
@@ -837,10 +941,12 @@ def extract_pdf(
     footer_margin_ratio: float = 0.07,
     scan_char_threshold: int = 50,
     max_gfm_cols: int = 12,
+    exclude_pages: str | list[int] | set[int] | None = None,
 ) -> ExtractedDoc:
     """Extract PDF into the exact same ExtractedDoc intermediate representation as extract_docx."""
     pdf_path = Path(path)
-    probe = probe_pdf(pdf_path, scan_char_threshold=scan_char_threshold)
+    excluded_set = parse_page_ranges(exclude_pages)
+    probe = probe_pdf(pdf_path, scan_char_threshold=scan_char_threshold, exclude_pages=excluded_set)
     if probe["fail_code"] == "can_ocr_hoac_loi_font":
         raise PdfExtractionError(
             "can_ocr_hoac_loi_font",
@@ -850,6 +956,16 @@ def extract_pdf(
         )
 
     warnings: list[ConversionWarning] = []
+    if excluded_set:
+        excluded_sorted = sorted(excluded_set)
+        warnings.append(
+            ConversionWarning(
+                code="excluded_pages",
+                message=f"Explicitly excluded {len(excluded_sorted)} page(s) from PDF extraction: {excluded_sorted}",
+                location=f"page{excluded_sorted}",
+                snippet="",
+            )
+        )
     if probe["suspected_garbled_ocr_pages"]:
         warnings.append(
             ConversionWarning(
@@ -864,6 +980,8 @@ def extract_pdf(
         )
 
     dropped_stats: Counter[str] = Counter()
+    if excluded_set:
+        dropped_stats["excluded_pages"] = len(excluded_set)
     dropped_texts: list[str] = []
 
     def record_drop(category: str, text: str) -> None:
@@ -880,6 +998,8 @@ def extract_pdf(
     with pdfplumber.open(str(pdf_path)) as pdf:
         num_pages = len(pdf.pages)
         for p_idx, page in enumerate(pdf.pages, start=1):
+            if p_idx in excluded_set:
+                continue
             pw = float(page.width)
             ph = float(page.height)
             chars = page.chars or []

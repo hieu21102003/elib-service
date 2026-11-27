@@ -12,11 +12,13 @@ import {
   l2Normalize,
 } from '../src/legal/embeddings.js';
 import {
+  applySkipLevels,
   enforceTokenLimitsWithAutoSplit,
   extractCauTruc,
   ingestLegalMarkdownFile,
   ingestLegalTarget,
   parseLegalMarkdown,
+  parseSkipLevelsArg,
   soHieuToSlug,
   validateClaim,
   type CauTrucMap,
@@ -466,6 +468,7 @@ describe('L2.2 Idempotency, --rebuild, --dry-run (với Embedder giả determini
       dryRun: true,
       rebuild: true,
       fakeEmbedder: false,
+      skipLevels: [],
     });
   });
 });
@@ -873,6 +876,104 @@ ${'Một đoạn văn bản rất dài không hề có số khoản đánh số 
     await expect(enforceTokenLimitsWithAutoSplit(parsed, tightEmbedder)).rejects.toThrow(
       /TEST-0002-ND-CP#d1.*không có Khoản/
     );
+  });
+});
+
+describe('L2.6 Tùy chọn --skip-levels phu_luc & ghi nhận phu_luc_khong_nap', () => {
+  it('parseLegalBackfillArgs nhận --skip-levels phu_luc, --skip-levels=phu_luc,can_cu và báo lỗi giá trị sai', () => {
+    expect(parseLegalBackfillArgs(['file.md', '--dev', '--skip-levels', 'phu_luc']).skipLevels).toEqual(['phu_luc']);
+    expect(parseLegalBackfillArgs(['file.md', '--skip-levels=phu_luc,can_cu,phu_luc']).skipLevels).toEqual([
+      'phu_luc',
+      'can_cu',
+    ]);
+    expect(parseSkipLevelsArg('phu_luc')).toEqual(['phu_luc']);
+    expect(() => parseLegalBackfillArgs(['--skip-levels'])).toThrow(/Thiếu giá trị/);
+    expect(() => parseLegalBackfillArgs(['--skip-levels', 'khong_hop_le'])).toThrow(/không hợp lệ/);
+  });
+
+  it('bỏ qua chunk phu_luc quá dài không gây ChunkTokenLimitError, đánh lại position, ghi rõ vào metadata và log', async () => {
+    const hugeAppendixBody = 'Mẫu số 01 tờ trình thẩm định dự án đầu tư xây dựng có nội dung rất dài. '.repeat(80);
+    const mdWithHugeAppendix = `---
+so_hieu: "TEST/0217/NĐ-CP"
+fixture: true
+loai_van_ban: "Nghị định"
+ten_van_ban: "Nghị định kiểm thử bỏ qua phụ lục"
+ngay_ban_hanh: "2026-06-19"
+trang_thai: "con_hieu_luc"
+phu_luc_khong_nap:
+  - "Phụ lục V (trang 196-201): Ảnh scan"
+---
+
+# Nghị định TEST/0217/NĐ-CP — Nghị định kiểm thử bỏ qua phụ lục
+
+## Chương I. QUY ĐỊNH CHUNG
+
+### Điều 1. Phạm vi điều chỉnh [TEST/0217/NĐ-CP]
+Ngữ cảnh: Nghị định TEST/0217/NĐ-CP – Chương I – Điều 1
+
+1. Quy định chi tiết về quản lý hoạt động xây dựng.
+
+### Điều 2. Đối tượng áp dụng [TEST/0217/NĐ-CP]
+Ngữ cảnh: Nghị định TEST/0217/NĐ-CP – Chương I – Điều 2
+
+Nghị định này áp dụng đối với tổ chức, cá nhân có liên quan.
+
+## PHỤ LỤC I. MẪU TỜ TRÌNH
+
+### Phụ lục I [TEST/0217/NĐ-CP]
+Ngữ cảnh: Nghị định TEST/0217/NĐ-CP – Phụ lục I
+
+${hugeAppendixBody}
+`;
+
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'elib-legal-skip-'));
+    tempDirs.push(tmp);
+    const mdFile = path.join(tmp, 'TEST-0217-ND-CP.md');
+    await writeFile(mdFile, mdWithHugeAppendix, 'utf8');
+
+    // Không có --skip-levels phu_luc -> gặp ChunkTokenLimitError với maxTokens=200
+    const db = new InMemoryLegalDb();
+    const tightEmbedder = new DeterministicFakeEmbedder(DEFAULT_LEGAL_EMBED_DIM, 'fake-tight', 200);
+    await expect(
+      ingestLegalMarkdownFile(db, tightEmbedder, mdFile, { allowTestFixtures: true })
+    ).rejects.toThrow(ChunkTokenLimitError);
+
+    // Có --skip-levels phu_luc -> thành công, chỉ nạp 2 Điều, ghi rõ Phụ lục I vào metadata & log
+    const logs: string[] = [];
+    const results = await ingestLegalTarget(
+      db,
+      tightEmbedder,
+      mdFile,
+      { allowTestFixtures: true, skipLevels: ['phu_luc'] },
+      (msg) => logs.push(msg)
+    );
+
+    expect(results).toHaveLength(1);
+    const r = results[0];
+    expect(r.status).toBe('ingested');
+    expect(r.chunkCount).toBe(2);
+    expect(r.levelCounts).toEqual({ dieu: 2, khoan: 0, diem: 0, phu_luc: 0, can_cu: 0 });
+    expect(r.skippedLevels).toEqual(['phu_luc']);
+    expect(r.skippedChunks).toHaveLength(1);
+    expect(r.skippedChunks[0].chunkKey).toBe('TEST-0217-ND-CP#plI');
+    expect(r.skippedChunks[0].level).toBe('phu_luc');
+    expect(r.skippedChunks[0].chars).toBeGreaterThan(2000);
+    expect(r.ingestMetadata.phuLucKhongNap).toHaveLength(2);
+    expect(r.ingestMetadata.phuLucKhongNap[0]).toContain('Phụ lục V (trang 196-201)');
+    expect(r.ingestMetadata.phuLucKhongNap[1]).toContain('TEST-0217-ND-CP#plI');
+
+    // DB chỉ chứa 2 chunk dieu, position đánh lại 0, 1
+    expect(db.chunks).toHaveLength(2);
+    expect(db.chunks.map((c) => c.position)).toEqual([0, 1]);
+    expect(db.chunks.every((c) => c.level === 'dieu')).toBe(true);
+
+    // Log tường minh cả [SKIP-LEVELS] lẫn [PHU_LUC_KHONG_NAP]
+    expect(logs.some((l) => l.includes('[SKIP-LEVELS]') && l.includes('TEST-0217-ND-CP#plI'))).toBe(true);
+    expect(logs.some((l) => l.includes('[PHU_LUC_KHONG_NAP]') && l.includes('Phụ lục V'))).toBe(true);
+
+    // applySkipLevels trực tiếp giữ nguyên khi skipLevels rỗng
+    const parsed = parseLegalMarkdown(mdWithHugeAppendix, { allowTestFixtures: true });
+    expect(applySkipLevels(parsed, []).parsed.chunks).toHaveLength(3);
   });
 });
 

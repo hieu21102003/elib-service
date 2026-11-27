@@ -840,3 +840,133 @@ def test_pdf_multipage_table_with_repeating_header_deduplicated(tmp_path: Path) 
     assert rep.status == "PASS", rep.to_dict()
     assert rep.metrics["md_table_count"] == 1
     assert rep.metrics["content_preservation"]["min_ratio"] >= 0.99
+
+
+def test_pdf_unit_superscripts_preserved_and_real_footnotes_kept(tmp_path: Path) -> None:
+    """L2.6: superscript 2/3 after measurement units (m², km², cm², m³, m/s²) must stay ²/³ and NOT become [2]/[3]; real footnotes like tìm[2] / ha[1] stay footnotes."""
+    f_reg, f_bold, _ = _register_viet_fonts()
+    w, h = A4
+    pdf_path = tmp_path / "TEST-0000-ND-CP.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=A4)
+
+    def draw_with_sup(x: float, y: float, prefix: str, sup: str, suffix: str = "", space_before_sup: float = 0.0) -> None:
+        c.setFont(f_reg, 13)
+        c.drawString(x, y, prefix)
+        pw = c.stringWidth(prefix, f_reg, 13)
+        c.setFont(f_reg, 8)
+        c.drawString(x + pw + space_before_sup, y + 4.5, sup)
+        sw = c.stringWidth(sup, f_reg, 8)
+        if suffix:
+            c.setFont(f_reg, 13)
+            c.drawString(x + pw + space_before_sup + sw, y, suffix)
+
+    c.setFont(f_bold, 13)
+    c.drawString(72, h - 80, "Điều 1. Quy chuẩn diện tích và thể tích")
+
+    draw_with_sup(72, h - 108, "1. Diện tích sàn xây dựng tối thiểu 100 m", "2", " và diện tích đất 5 km")
+    # Also draw superscript 2 on "5 km" at end of line 1 -> put it cleanly on its own line
+    draw_with_sup(72, h - 132, "2. Diện tích khu vực quy hoạch 5 km", "2", ", mẫu vật 20 cm")
+    draw_with_sup(72, h - 156, "3. Mặt cắt mẫu thử 20 cm", "2", " và dung tích chứa 15 m")
+    draw_with_sup(72, h - 180, "4. Thể tích kho lưu trữ 15 m", "3", " với gia tốc chuẩn 9,8 m/s")
+    draw_with_sup(72, h - 204, "5. Gia tốc kiểm định 9,8 m/s", "2", " và diện tích trống .......... m", space_before_sup=0.0)
+    # Space between unit "m" and superscript "2" (matches real PDF pattern ".... m [2]")
+    draw_with_sup(72, h - 228, "6. Tổng diện tích sàn: .......... m", "2", ".", space_before_sup=3.5)
+    # Real footnote [1] after "10 ha" and real footnote [2] after Vietnamese word ending in "m" ("tìm")
+    draw_with_sup(72, h - 252, "7. Quy mô sử dụng đất tối đa 10 ha", "1", " theo hướng dẫn tìm", space_before_sup=0.0)
+    draw_with_sup(72, h - 276, "8. Cơ quan có thẩm quyền tìm", "2", " giải pháp phù hợp.")
+
+    # Footnote separator + footnote definitions [1] and [2]
+    c.setLineWidth(0.5)
+    c.line(72, 130, 210, 130)
+    c.setFont(f_reg, 7.5)
+    c.drawString(72, 114, "1")
+    c.setFont(f_reg, 10)
+    c.drawString(80, 110, "Không áp dụng đối với dự án đặc thù.")
+    c.setFont(f_reg, 7.5)
+    c.drawString(72, 96, "2")
+    c.setFont(f_reg, 10)
+    c.drawString(80, 92, "Theo quy định của Bộ Xây dựng.")
+
+    c.showPage()
+    c.save()
+
+    meta_path = tmp_path / "documents.yaml"
+    meta_path.write_text(
+        yaml.safe_dump({"documents": [default_metadata()]}, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    assert cli_main(["convert", str(pdf_path), "--meta", str(meta_path), "--out", str(out_dir)]) == 0
+    md_file = out_dir / "TEST-0000-ND-CP.md"
+    md_text = md_file.read_text(encoding="utf-8")
+
+    # Unit superscripts preserved as ² / ³ (NO [2]/[3]!)
+    assert "100 m²" in md_text, md_text
+    assert "5 km²" in md_text, md_text
+    assert "20 cm²" in md_text, md_text
+    assert "15 m³" in md_text, md_text
+    assert "9,8 m/s²" in md_text, md_text
+    assert ".......... m²." in md_text, md_text
+    assert " m[2]" not in md_text
+    assert "m [2]" not in md_text
+    assert "km[2]" not in md_text
+    assert "cm[2]" not in md_text
+    assert "m[3]" not in md_text
+
+    # Genuine footnotes preserved on "10 ha[1]" and "tìm[2]"
+    assert "10 ha[1]" in md_text, md_text
+    assert "tìm[2]" in md_text, md_text
+    assert "Chú thích: [1] Không áp dụng đối với dự án đặc thù." in md_text, md_text
+    assert "Chú thích: [2] Theo quy định của Bộ Xây dựng." in md_text, md_text
+
+    # On this tiny 131-word PDF, pypdfium2 glues footnote refs ("ha1", "tìm2") into 1 token (~2.3% diff)
+    rep = validate_markdown(md_file, source_path=pdf_path, preservation_threshold=0.96)
+    assert rep.status == "PASS", rep.to_dict()
+
+
+def test_pdf_exclude_pages_and_phu_luc_khong_nap_metadata(tmp_path: Path) -> None:
+    """L2.6: explicitly excluding scanned trailing appendix pages passes convert/validate and logs phu_luc_khong_nap."""
+    f_reg, f_bold, _ = _register_viet_fonts()
+    w, h = A4
+    pdf_path = tmp_path / "TEST-0000-ND-CP.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=A4)
+
+    # Page 1: clean body
+    c.setFont(f_bold, 13)
+    c.drawString(72, h - 80, "Điều 1. Phạm vi điều chỉnh")
+    c.setFont(f_reg, 13)
+    c.drawString(72, h - 104, "1. Nghị định này quy định chi tiết thi hành một số điều của Luật.")
+    c.drawString(72, h - 126, "2. Các cơ quan, tổ chức, cá nhân có liên quan chịu trách nhiệm thực hiện.")
+    c.showPage()
+
+    # Page 2: blank/scanned appendix page (0 chars -> fails probe unless excluded)
+    c.showPage()
+    c.save()
+
+    # Without exclude_pages, probe must FAIL can_ocr_hoac_loi_font
+    probe_all = probe_pdf(pdf_path)
+    assert probe_all["fail_code"] == "can_ocr_hoac_loi_font"
+    assert probe_all["suspected_scan_pages"] == [2]
+
+    meta = default_metadata()
+    meta["exclude_pages"] = "2"
+    meta["phu_luc_khong_nap"] = ["Phụ lục V (trang 2): Ảnh scan không có text layer"]
+    meta_path = tmp_path / "documents.yaml"
+    meta_path.write_text(
+        yaml.safe_dump({"documents": [meta]}, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    assert cli_main(["convert", str(pdf_path), "--meta", str(meta_path), "--out", str(out_dir)]) == 0
+    md_file = out_dir / "TEST-0000-ND-CP.md"
+    md_text = md_file.read_text(encoding="utf-8")
+
+    assert "phu_luc_khong_nap:" in md_text
+    assert "Phụ lục V (trang 2): Ảnh scan không có text layer" in md_text
+
+    rep = validate_markdown(md_file, source_path=pdf_path, exclude_pages="2")
+    assert rep.failures == [], rep.to_dict()
+    assert rep.metrics["excluded_pages"] == [2]
+    assert rep.metrics["md_article_count"] == 1
+    conv_warn = next(ch for ch in rep.checks if ch.name == "conversion_warnings")
+    assert any(w["code"] == "excluded_pages" for w in conv_warn.details["warnings"])

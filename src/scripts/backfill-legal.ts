@@ -13,15 +13,17 @@ import {
   type Embedder,
 } from '../legal/embeddings.js';
 import {
+  applySkipLevels,
   ingestLegalTarget,
   parseLegalMarkdown,
+  parseSkipLevelsArg,
   type LegalChunkLevel,
 } from '../legal/ingest.js';
 
 /**
  * Nạp / cập nhật văn bản pháp luật (.md chuẩn SPEC.md) vào legal_documents + legal_chunks:
  *
- *   npm run backfill:legal -- [thư mục/file .md] [--dev] [--dry-run] [--rebuild] [--fake-embedder]
+ *   npm run backfill:legal -- [thư mục/file .md] [--dev] [--dry-run] [--rebuild] [--fake-embedder] [--skip-levels phu_luc]
  *
  * Mặc định chỉ đọc `tools/legalmd/data/normalized`.
  * Chỉ đọc `dev_normalized/` / file `dev_only: true` khi có đồng thời:
@@ -36,6 +38,7 @@ export interface LegalBackfillArgs {
   dryRun: boolean;
   rebuild: boolean;
   fakeEmbedder: boolean;
+  skipLevels: LegalChunkLevel[];
 }
 
 const DEFAULT_NORMALIZED_DIR = path.join('tools', 'legalmd', 'data', 'normalized');
@@ -49,6 +52,7 @@ export function parseLegalBackfillArgs(argv: string[]): LegalBackfillArgs {
     dryRun: false,
     rebuild: false,
     fakeEmbedder: false,
+    skipLevels: [],
   };
   let positionalSet = false;
   for (let i = 0; i < argv.length; i++) {
@@ -57,7 +61,19 @@ export function parseLegalBackfillArgs(argv: string[]): LegalBackfillArgs {
     else if (a === '--dry-run') args.dryRun = true;
     else if (a === '--rebuild') args.rebuild = true;
     else if (a === '--fake-embedder') args.fakeEmbedder = true;
-    else if (!a.startsWith('-') && !positionalSet) {
+    else if (a === '--skip-levels') {
+      const next = argv[++i];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Thiếu giá trị cho --skip-levels (ví dụ: --skip-levels phu_luc)');
+      }
+      for (const lv of parseSkipLevelsArg(next)) {
+        if (!args.skipLevels.includes(lv)) args.skipLevels.push(lv);
+      }
+    } else if (a.startsWith('--skip-levels=')) {
+      for (const lv of parseSkipLevelsArg(a.slice('--skip-levels='.length))) {
+        if (!args.skipLevels.includes(lv)) args.skipLevels.push(lv);
+      }
+    } else if (!a.startsWith('-') && !positionalSet) {
       args.targetPath = a;
       positionalSet = true;
     } else {
@@ -97,11 +113,12 @@ async function runDryOnly(args: LegalBackfillArgs): Promise<void> {
 
   for (const fp of mdFiles) {
     const mdText = await readFile(fp, 'utf8');
-    const parsed = parseLegalMarkdown(mdText, {
+    const parsedInitial = parseLegalMarkdown(mdText, {
       dev: args.dev,
       filePath: fp,
       env: process.env,
     });
+    const { parsed, skippedLevels, skippedChunks } = applySkipLevels(parsedInitial, args.skipLevels);
     const lv = parsed.levelCounts;
     for (const k of Object.keys(totalByLevel) as LegalChunkLevel[]) {
       totalByLevel[k] += lv[k];
@@ -110,6 +127,19 @@ async function runDryOnly(args: LegalBackfillArgs): Promise<void> {
       `[DRY-RUN] ${path.basename(fp)} (so_hieu=${parsed.frontmatter.so_hieu}, dev_only=${parsed.devOnly}, sha256=${parsed.mdSha256.slice(0, 12)}) ` +
         `chunks=${parsed.chunks.length} (dieu=${lv.dieu}, khoan=${lv.khoan}, diem=${lv.diem}, phu_luc=${lv.phu_luc}, can_cu=${lv.can_cu})`
     );
+    if (skippedChunks.length > 0) {
+      const detail = skippedChunks
+        .map((s) => `${s.chunkKey} (${s.level}, ${s.chars} chars, ~${s.estTokens} est_tok)`)
+        .join('; ');
+      console.log(
+        `  [SKIP-LEVELS] ${parsed.frontmatter.so_hieu}: bỏ qua ${skippedChunks.length} chunk thuộc level=[${skippedLevels.join(',')}]: ${detail}`
+      );
+    }
+    if ((parsed.frontmatter.phu_luc_khong_nap ?? []).length > 0) {
+      console.log(
+        `  [PHU_LUC_KHONG_NAP] ${parsed.frontmatter.so_hieu}: ${parsed.frontmatter.phu_luc_khong_nap.join(' | ')}`
+      );
+    }
 
     if (tokenCounter) {
       const t0 = Date.now();
@@ -201,6 +231,7 @@ async function main(): Promise<void> {
         dev: args.dev,
         dryRun: args.dryRun,
         rebuild: args.rebuild,
+        skipLevels: args.skipLevels,
         env: process.env,
       },
       (msg) => console.log(msg)
