@@ -56,6 +56,25 @@ def article_sort_key(num_str: str) -> tuple[int, int]:
     return (base, letter_rank(suffix))
 
 
+def missing_articles_between(
+    prev: tuple[int, str] | None,
+    cand: tuple[int, str],
+) -> list[str]:
+    """Return list of missing base article numbers between prev and cand when cand > prev."""
+    start = 1 if prev is None else prev[0] + 1
+    end = cand[0] + (1 if cand[1] else 0)
+    if end <= start:
+        return []
+    return [str(k) for k in range(start, end)]
+
+
+def normalize_allowed_gaps(gaps: Any) -> set[str]:
+    """Normalize allowed_article_gaps from metadata (accepts ints or strings)."""
+    if not gaps:
+        return set()
+    return {str(g).strip().lower() for g in gaps if str(g).strip()}
+
+
 def classify_article_progression(
     prev: tuple[int, str] | None,
     cand: tuple[int, str],
@@ -270,10 +289,12 @@ def _classify_regular_paragraph(
 
 def classify_blocks(
     blocks: list[ParagraphBlock | TableBlock],
+    allowed_article_gaps: Any = None,
 ) -> tuple[list[ClassifiedBlock], list[ConversionWarning]]:
     """Classify ordered cleaned blocks into structured legal elements."""
     result: list[ClassifiedBlock] = []
     warnings: list[ConversionWarning] = []
+    allowed_gaps = normalize_allowed_gaps(allowed_article_gaps)
 
     seen_structure = False  # True once Chương / Mục / Điều starts
     seen_article = False
@@ -468,7 +489,11 @@ def classify_blocks(
                     if len(txt) <= 260 or blk.leading_bold or blk.is_bold:
                         accept_article = True
                 elif prog == "gap":
-                    if (blk.is_bold or blk.leading_bold) and len(txt) <= 200:
+                    missing = missing_articles_between(prev_article_num, cand_parsed)
+                    all_allowed = bool(missing) and all(m in allowed_gaps for m in missing)
+                    if all_allowed and (len(txt) <= 260 or blk.leading_bold or blk.is_bold):
+                        accept_article = True
+                    elif (blk.is_bold or blk.leading_bold) and len(txt) <= 200:
                         accept_article = True
                         warnings.append(
                             ConversionWarning(

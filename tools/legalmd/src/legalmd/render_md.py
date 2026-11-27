@@ -64,6 +64,8 @@ def build_frontmatter_dict(metadata: dict[str, Any]) -> dict[str, Any]:
         fm["nguon"] = normalize_unicode(str(nguon))
     if "bi_danh" in metadata and metadata["bi_danh"] is not None:
         fm["bi_danh"] = [normalize_unicode(str(x)) for x in metadata["bi_danh"]]
+    if metadata.get("fixture") is True:
+        fm["fixture"] = True
     return fm
 
 

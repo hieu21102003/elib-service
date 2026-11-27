@@ -14,18 +14,19 @@ from docx.oxml.ns import nsdecls, qn
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 
-def default_metadata(so_hieu: str = "67/2026/NĐ-CP", **overrides: Any) -> dict[str, Any]:
+def default_metadata(so_hieu: str = "TEST/0000/NĐ-CP", **overrides: Any) -> dict[str, Any]:
     meta: dict[str, Any] = {
         "so_hieu": so_hieu,
+        "fixture": True,
         "loai_van_ban": "Nghị định",
-        "ten_van_ban": "Quy định chi tiết một số điều của Luật Đường sắt",
-        "co_quan_ban_hanh": "Chính phủ",
-        "ngay_ban_hanh": "2026-03-15",
-        "ngay_hieu_luc": "2026-05-01",
+        "ten_van_ban": "Văn bản kiểm thử tổng hợp về đường sắt",
+        "co_quan_ban_hanh": "Cơ quan kiểm thử",
+        "ngay_ban_hanh": "2026-01-01",
+        "ngay_hieu_luc": "2026-01-01",
         "trang_thai": "con_hieu_luc",
         "sua_doi_van_ban": [],
-        "nguon_url": "https://vbpl.vn/nghi-dinh-67-2026",
-        "bi_danh": ["NĐ 67", "Nghị định 67"],
+        "nguon_url": "https://example.invalid/test-0000-nd-cp",
+        "bi_danh": ["TEST 0000", "Fixture NĐ 0000"],
     }
     meta.update(overrides)
     return meta
@@ -139,21 +140,21 @@ def build_synthetic_comprehensive_docx(output_path: Path) -> Path:
 
     # Section header and footer (running text to be stripped)
     sec = doc.sections[0]
-    sec.header.paragraphs[0].text = "NGHỊ ĐỊNH SỐ 67/2026/NĐ-CP"
+    sec.header.paragraphs[0].text = "NGHỊ ĐỊNH SỐ TEST/0000/NĐ-CP"
     sec.footer.paragraphs[0].text = "Trang 1/12"
 
     # 1. Top boilerplate header layout table (Quốc hiệu / Tiêu ngữ / Số)
     hdr_tbl = doc.add_table(rows=1, cols=2)
-    hdr_tbl.cell(0, 0).text = "CHÍNH PHỦ\nSố: 67/2026/NĐ-CP"
+    hdr_tbl.cell(0, 0).text = "CƠ QUAN KIỂM THỬ\nSố: TEST/0000/NĐ-CP"
     hdr_tbl.cell(0, 1).text = (
         "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\n"
         "Độc lập - Tự do - Hạnh phúc\n"
-        "Hà Nội, ngày 15 tháng 3 năm 2026"
+        "Hà Nội, ngày 01 tháng 01 năm 2026"
     )
 
     # Top doc title lines (stripped because rendered from metadata into H1)
     add_para(doc, "NGHỊ ĐỊNH", bold=True, center=True)
-    add_para(doc, "Quy định chi tiết một số điều của Luật Đường sắt", bold=True, center=True)
+    add_para(doc, "Văn bản kiểm thử tổng hợp về đường sắt", bold=True, center=True)
     add_para(doc, "--------", center=True)
 
     # 2. Preamble (Căn cứ ban hành) — with Unicode issues (Ð, NBSP, zero-width)

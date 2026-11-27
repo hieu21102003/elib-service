@@ -15,6 +15,8 @@ from legalmd.clean import (
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 W = f"{{{W_NS}}}"
+MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+MC = f"{{{MC_NS}}}"
 
 
 @dataclass
@@ -46,70 +48,194 @@ class ParsedTable:
     raw_text: str = ""
 
 
-def _extract_paragraph_text_simple(p_el: Any, footnotes_map: dict[str, str] | None = None) -> str:
-    """Extract normalized text from a w:p element inside a table cell."""
+def _run_is_vanished(r_el: Any) -> bool:
+    rpr = r_el.find(f"{W}rPr")
+    if rpr is not None:
+        van = rpr.find(f"{W}vanish")
+        if van is not None:
+            val = van.get(f"{W}val")
+            return val not in ("0", "false", "False")
+    return False
+
+
+def _collect_textbox_snippet(txbx_el: Any) -> str:
     parts: list[str] = []
-    for node in p_el.iter():
-        tag = node.tag
-        if tag == f"{W}del":
-            # Skip tracked deletions
-            continue
-        # Check if ancestor is w:del or w:instrText
-        parent = node.getparent()
-        skip = False
-        while parent is not None and parent is not p_el:
-            if parent.tag in (f"{W}del", f"{W}instrText"):
-                skip = True
-                break
-            parent = parent.getparent()
-        if skip:
-            continue
-        if tag == f"{W}t" and node.text:
+    for node in txbx_el.iter():
+        if node.tag == f"{W}t" and node.text:
             parts.append(node.text)
-        elif tag == f"{W}tab":
+        elif node.tag in (f"{W}br", f"{W}cr", f"{W}tab"):
             parts.append(" ")
-        elif tag == f"{W}br":
-            parts.append("\n")
-        elif tag == f"{W}cr":
-            parts.append("\n")
-        elif tag == f"{W}footnoteReference":
-            fn_id = node.get(f"{W}id")
-            if fn_id and footnotes_map and fn_id in footnotes_map:
-                parts.append(f"[{fn_id}]")
+    return normalize_unicode("".join(parts))
+
+
+def _scan_textboxes(el: Any, location: str, diagnostics: dict[str, Any] | None) -> None:
+    """Detect w:txbxContent inside drawings/picts without double-counting mc:AlternateContent Fallback."""
+    if diagnostics is None:
+        return
+
+    def walk(node: Any) -> None:
+        if node.tag == f"{MC}AlternateContent":
+            choice = node.find(f"{MC}Choice")
+            if choice is not None:
+                walk(choice)
+            else:
+                fb = node.find(f"{MC}Fallback")
+                if fb is not None:
+                    walk(fb)
+            return
+        if node.tag == f"{W}txbxContent":
+            snippet = _collect_textbox_snippet(node)
+            diagnostics.setdefault("textboxes", []).append(
+                {"location": location, "snippet": snippet[:120]}
+            )
+            return
+        for child in node:
+            walk(child)
+
+    walk(el)
+
+
+def _extract_paragraph_text_simple(
+    p_el: Any,
+    footnotes_map: dict[str, str] | None = None,
+    diagnostics: dict[str, Any] | None = None,
+    location: str = "table",
+) -> str:
+    """Extract normalized text from a w:p element inside a table cell with full OOXML durability."""
+    parts: list[str] = []
+    field_stack: list[str] = []
+
+    def in_field_instr() -> bool:
+        return any(state != "result" for state in field_stack)
+
+    def walk(container: Any) -> None:
+        for child in container:
+            tag = child.tag
+            # Skip deleted & moved-from tracked changes (but record warning)
+            if tag in (f"{W}del", f"{W}moveFrom"):
+                if diagnostics is not None:
+                    diagnostics.setdefault("tracked_changes", []).append(
+                        {"kind": tag.split("}")[-1], "location": location}
+                    )
+                continue
+            # Take inserted & moved-to tracked changes (and record warning)
+            if tag in (f"{W}ins", f"{W}moveTo"):
+                if diagnostics is not None:
+                    diagnostics.setdefault("tracked_changes", []).append(
+                        {"kind": tag.split("}")[-1], "location": location}
+                    )
+                walk(child)
+                continue
+            # Ignore comments, bookmarks, move range markers, properties
+            if tag in (
+                f"{W}pPr",
+                f"{W}commentRangeStart",
+                f"{W}commentRangeEnd",
+                f"{W}bookmarkStart",
+                f"{W}bookmarkEnd",
+                f"{W}moveFromRangeStart",
+                f"{W}moveFromRangeEnd",
+                f"{W}moveToRangeStart",
+                f"{W}moveToRangeEnd",
+            ):
+                continue
+            # Transparent inline containers
+            if tag in (f"{W}hyperlink", f"{W}fldSimple", f"{W}smartTag", f"{W}customXml"):
+                walk(child)
+                continue
+            if tag == f"{W}sdt":
+                sdt_content = child.find(f"{W}sdtContent")
+                if sdt_content is not None:
+                    walk(sdt_content)
+                continue
+            if tag == f"{MC}AlternateContent":
+                _scan_textboxes(child, location, diagnostics)
+                continue
+            if tag in (f"{W}pict", f"{W}drawing"):
+                _scan_textboxes(child, location, diagnostics)
+                continue
+            if tag != f"{W}r":
+                continue
+
+            vanished = _run_is_vanished(child)
+            for sub in child:
+                stag = sub.tag
+                if stag == f"{W}fldChar":
+                    ftype = sub.get(f"{W}fldCharType")
+                    if ftype == "begin":
+                        field_stack.append("instr")
+                    elif ftype == "separate" and field_stack:
+                        field_stack[-1] = "result"
+                    elif ftype == "end" and field_stack:
+                        field_stack.pop()
+                    continue
+                if stag in (f"{W}instrText", f"{W}delInstrText", f"{W}delText", f"{W}commentReference", f"{W}softHyphen"):
+                    if stag == f"{W}delText" and diagnostics is not None:
+                        diagnostics.setdefault("tracked_changes", []).append(
+                            {"kind": "delText", "location": location}
+                        )
+                    continue
+                if stag in (f"{W}drawing", f"{W}pict", f"{MC}AlternateContent"):
+                    _scan_textboxes(sub, location, diagnostics)
+                    continue
+                if vanished or in_field_instr():
+                    continue
+                if stag == f"{W}t" and sub.text:
+                    parts.append(sub.text)
+                elif stag == f"{W}tab":
+                    parts.append(" ")
+                elif stag == f"{W}noBreakHyphen":
+                    parts.append("-")
+                elif stag in (f"{W}br", f"{W}cr"):
+                    parts.append("\n")
+                elif stag == f"{W}footnoteReference":
+                    fn_id = sub.get(f"{W}id")
+                    if fn_id and footnotes_map and fn_id in footnotes_map:
+                        parts.append(f"[{fn_id}]")
+
+    walk(p_el)
     return normalize_unicode("".join(parts))
 
 
 def _extract_cell_content(
     tc_el: Any,
     footnotes_map: dict[str, str] | None = None,
+    diagnostics: dict[str, Any] | None = None,
+    location: str = "table",
 ) -> tuple[str, bool, str | None]:
     """Extract cell text, nested table flag, and optional HTML body for nested tables."""
     text_parts: list[str] = []
     html_parts: list[str] = []
     has_nested = False
 
-    for child in tc_el:
-        if child.tag == f"{W}p":
-            ptxt = _extract_paragraph_text_simple(child, footnotes_map)
-            if ptxt:
-                text_parts.append(ptxt)
-                html_parts.append(html.escape(ptxt).replace("\n", "<br>"))
-        elif child.tag == f"{W}tbl":
-            has_nested = True
-            nested = parse_ooxml_table(child, table_index=-1, footnotes_map=footnotes_map, check_boilerplate=False)
-            if nested.raw_text:
-                text_parts.append(nested.raw_text)
-            html_parts.append(_render_html_table_single(nested))
-        elif child.tag == f"{W}sdt":
-            sdt_content = child.find(f"{W}sdtContent")
-            if sdt_content is not None:
-                for sub in sdt_content:
-                    if sub.tag == f"{W}p":
-                        ptxt = _extract_paragraph_text_simple(sub, footnotes_map)
-                        if ptxt:
-                            text_parts.append(ptxt)
-                            html_parts.append(html.escape(ptxt).replace("\n", "<br>"))
+    def walk_cell_children(container: Any) -> None:
+        nonlocal has_nested
+        for child in container:
+            if child.tag == f"{W}p":
+                ptxt = _extract_paragraph_text_simple(
+                    child, footnotes_map, diagnostics=diagnostics, location=location
+                )
+                if ptxt:
+                    text_parts.append(ptxt)
+                    html_parts.append(html.escape(ptxt).replace("\n", "<br>"))
+            elif child.tag == f"{W}tbl":
+                has_nested = True
+                nested = parse_ooxml_table(
+                    child,
+                    table_index=-1,
+                    footnotes_map=footnotes_map,
+                    check_boilerplate=False,
+                    diagnostics=diagnostics,
+                )
+                if nested.raw_text:
+                    text_parts.append(nested.raw_text)
+                html_parts.append(_render_html_table_single(nested))
+            elif child.tag == f"{W}sdt":
+                sdt_content = child.find(f"{W}sdtContent")
+                if sdt_content is not None:
+                    walk_cell_children(sdt_content)
 
+    walk_cell_children(tc_el)
     joined_text = "\n".join(text_parts).strip()
     nested_html = "<br>".join(html_parts) if has_nested else None
     return joined_text, has_nested, nested_html
@@ -154,6 +280,7 @@ def parse_ooxml_table(
     footnotes_map: dict[str, str] | None = None,
     max_gfm_cols: int = 12,
     check_boilerplate: bool = True,
+    diagnostics: dict[str, Any] | None = None,
 ) -> ParsedTable:
     """Parse a Word w:tbl element directly via lxml with full merge and nesting support."""
     tr_elements = tbl_el.findall(f"{W}tr")
@@ -170,12 +297,15 @@ def parse_ooxml_table(
         explicit_header_flags.append(_is_header_row(tr))
         row_cells: list[dict[str, Any]] = []
         col_cursor = 0
-        for tc in tr.findall(f"{W}tc"):
+        for c_i, tc in enumerate(tr.findall(f"{W}tc")):
             colspan = _get_grid_span(tc)
             vmerge = _get_vmerge(tc)
             if colspan > 1 or vmerge is not None:
                 has_merges = True
-            text, has_nested, nested_html = _extract_cell_content(tc, footnotes_map)
+            loc = f"table[{table_index}].row[{r_idx}].col[{c_i}]"
+            text, has_nested, nested_html = _extract_cell_content(
+                tc, footnotes_map, diagnostics=diagnostics, location=loc
+            )
             if has_nested:
                 has_nested_any = True
             row_cells.append(
@@ -199,7 +329,6 @@ def parse_ooxml_table(
     # Build unmerged 2D grid and logical TableCell rows with exact rowspan/colspan
     grid: list[list[str]] = [["" for _ in range(num_cols)] for _ in range(num_rows)]
     cell_rows: list[list[TableCell]] = [[] for _ in range(num_rows)]
-    # Track active vertically merged cell per column
     active_vmerge: dict[int, TableCell] = {}
 
     for r_idx, r_cells in enumerate(raw_rows):
@@ -210,21 +339,17 @@ def parse_ooxml_table(
             txt = spec["text"]
 
             if vm == "continue":
-                # Continuation of vertical merge from an earlier row
                 anchor = active_vmerge.get(c_start)
                 if anchor is not None:
                     anchor.rowspan += 1
-                    # Repeat anchor text into unmerged grid
                     for c in range(c_start, min(c_start + c_span, num_cols)):
                         grid[r_idx][c] = anchor.text
-                    # If continuation cell unexpectedly has text, append so zero data is lost
                     if txt and txt != anchor.text:
                         anchor.text = f"{anchor.text}\n{txt}".strip() if anchor.text else txt
                         for rr in range(anchor.row_idx, r_idx + 1):
                             for cc in range(anchor.col_idx, min(anchor.col_idx + anchor.colspan, num_cols)):
                                 grid[rr][cc] = anchor.text
                 else:
-                    # Orphan vMerge continue — treat as normal cell so no text is lost
                     cell = TableCell(
                         text=txt,
                         row_idx=r_idx,
@@ -265,28 +390,22 @@ def parse_ooxml_table(
         else:
             break
 
-    # Infer multi-row header if row 0 spans vertically into row 1+ (typical multi-level table header)
     if header_row_count <= 1 and num_rows >= 2 and cell_rows[0]:
         max_row0_rowspan = max(c.rowspan for c in cell_rows[0])
         row0_has_colspan = any(c.colspan > 1 for c in cell_rows[0])
         if max_row0_rowspan >= 2 and max_row0_rowspan < num_rows:
-            # Multi-level header detected when row 0 has vertical merges covering subheaders
             header_row_count = max_row0_rowspan
         elif row0_has_colspan and num_rows >= 3:
-            # Check if row 1 looks like sub-column headers under row 0's colspan
-            # (row 1 has more cells than row 0 and no long prose)
             if len(cell_rows[1]) > len(cell_rows[0]) and all(len(c.text) <= 80 for c in cell_rows[1]):
                 header_row_count = 2
 
     if header_row_count == 0 and num_rows > 0:
         header_row_count = 1
 
-    # Mark is_header on TableCells
     for r_idx in range(min(header_row_count, num_rows)):
         for cell in cell_rows[r_idx]:
             cell.is_header = True
 
-    # Determine complexity (HTML fallback)
     complexity_reasons: list[str] = []
     if has_nested_any:
         complexity_reasons.append("nested_table")
@@ -305,7 +424,6 @@ def parse_ooxml_table(
 
     is_complex = bool(complexity_reasons)
 
-    # Collect raw text (from logical cells, avoiding repetition from unmerging!)
     all_cell_texts = [
         cell.text
         for row in cell_rows
@@ -314,7 +432,6 @@ def parse_ooxml_table(
     ]
     raw_text = "\n".join(all_cell_texts)
 
-    # Check boilerplate layout tables
     is_bp = False
     bp_reason: str | None = None
     if check_boilerplate:
@@ -343,7 +460,6 @@ def parse_ooxml_table(
 
 
 def _escape_gfm_cell(text: str) -> str:
-    """Escape cell text for GFM table cell."""
     if not text:
         return ""
     escaped = text.replace("|", r"\|")
@@ -352,7 +468,6 @@ def _escape_gfm_cell(text: str) -> str:
 
 
 def _render_gfm_chunk(header_row: list[str], data_rows: list[list[str]]) -> str:
-    """Render one GFM table chunk."""
     num_cols = max(len(header_row), *(len(r) for r in data_rows)) if data_rows else len(header_row)
     if num_cols == 0:
         return ""
@@ -389,7 +504,6 @@ def _render_html_table_single(
     table: ParsedTable,
     body_row_indices: list[int] | None = None,
 ) -> str:
-    """Render a ParsedTable (or slice of its body rows) as clean HTML <table>."""
     if table.num_rows == 0:
         return ""
     hdr_count = min(table.header_row_count, table.num_rows)
@@ -429,8 +543,6 @@ def render_table_markdown(
         full_html = _render_html_table_single(table)
         if len(body_indices) <= max_rows and estimate_tokens(full_html, chars_per_token) <= max_tokens:
             return full_html
-        # Check if body rows have cross-row vMerges; split only at safe row boundaries
-        # where no cell's rowspan crosses the split boundary
         row_end_reach: dict[int, int] = {}
         for r_idx in body_indices:
             max_end = r_idx
@@ -459,24 +571,20 @@ def render_table_markdown(
         rendered_parts = [_render_html_table_single(table, ch) for ch in chunks]
         return "\n\n<!-- table-continuation -->\n\n".join(rendered_parts)
 
-    # GFM rendering using unmerged grid
     header_row = table.grid[0]
     data_rows = table.grid[1:]
     if not data_rows:
-        # Single-row table: render as header + empty body or single-row GFM
         return _render_gfm_chunk(header_row, [])
 
     full_gfm = _render_gfm_chunk(header_row, data_rows)
     if len(data_rows) <= max_rows and estimate_tokens(full_gfm, chars_per_token) <= max_tokens:
         return full_gfm
 
-    # Split into chunks repeating the header row
     chunks_rows: list[list[list[str]]] = []
     cur_rows: list[list[str]] = []
     header_tokens = estimate_tokens(_render_gfm_chunk(header_row, []), chars_per_token)
 
     for row in data_rows:
-        row_str = "| " + " | ".join(_escape_gfm_cell(c) for c in row) + " |"
         candidate_rows = cur_rows + [row]
         candidate_tokens = header_tokens + sum(
             estimate_tokens("| " + " | ".join(_escape_gfm_cell(c) for c in r) + " |\n", chars_per_token)

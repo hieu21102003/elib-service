@@ -25,7 +25,7 @@ File Markdown đầu ra được đặt tên theo trường `so_hieu` trong `met
 - Loại bỏ ký tự không hợp lệ cho tên file, gộp dấu `-` liên tiếp.
 
 Ví dụ:
-- `67/2026/NĐ-CP` $\to$ `67-2026-ND-CP.md`
+- `TEST/0000/NĐ-CP` $\to$ `TEST-0000-ND-CP.md`
 - `56/2025/QH15` $\to$ `56-2025-QH15.md`
 - `12/2024/TT-BGTVT` $\to$ `12-2024-TT-BGTVT.md`
 
@@ -35,33 +35,40 @@ Ví dụ:
 
 ### 3.1. File `metadata/documents.yaml`
 
-Lưu thông tin nhập tay cho từng văn bản:
+Lưu thông tin nhập tay **chỉ do người dùng cung cấp** cho từng văn bản thật (không tự điền sẵn dữ liệu giả cho văn bản thật; khi chưa có văn bản thật thì để `documents: []` kèm mẫu chú thích):
 
 ```yaml
 documents:
-  - so_hieu: "67/2026/NĐ-CP"
+  - so_hieu: "TEST/0000/NĐ-CP"
+    fixture: true
     loai_van_ban: "Nghị định"
-    ten_van_ban: "Quy định chi tiết một số điều của Luật Đường sắt"
-    co_quan_ban_hanh: "Chính phủ"
-    ngay_ban_hanh: "2026-03-15"
-    ngay_hieu_luc: "2026-05-01"
+    ten_van_ban: "Văn bản kiểm thử tổng hợp"
+    co_quan_ban_hanh: "Cơ quan kiểm thử"
+    ngay_ban_hanh: "2026-01-01"
+    ngay_hieu_luc: "2026-01-01"
     trang_thai: "con_hieu_luc"
     sua_doi_van_ban: []
-    nguon_url: "https://vbpl.vn/..."
+    nguon_url: "https://example.invalid/fixture"
     bi_danh:
-      - "NĐ 67"
-      - "Nghị định 67"
+      - "TEST 0000"
     # Tùy chọn: tên file .docx trong data/raw/ nếu khác quy tắc slug từ so_hieu
-    raw_file: "67-2026-ND-CP.docx"
+    raw_file: "TEST-0000-ND-CP.docx"
+    # Tùy chọn: danh sách số Điều được phép vắng (ví dụ văn bản hợp nhất có Điều bị xóa hẳn số)
+    allowed_article_gaps: []
 ```
 
-### 3.2. Frontmatter YAML trong file `.md`
+### 3.2. Cách ly dữ liệu fixture (BẮT BUỘC cho bước ingest)
+
+- Mọi dữ liệu kiểm thử/fixture **phải** dùng `so_hieu` bắt đầu bằng `"TEST"` (mặc định `"TEST/0000/NĐ-CP"`, tên file `TEST-0000-ND-CP`) và gắn `fixture: true` trong metadata lẫn frontmatter `.md`.
+- **Hợp đồng bắt buộc cho bước ingest (RAG ingestion):** Bước ingest **PHẢI từ chối** (không index, không đưa vào kho vector/CSDL) bất kỳ file `.md` nào có `fixture: true` trong frontmatter **hoặc** `so_hieu` bắt đầu bằng `"TEST"` (không phân biệt hoa/thường).
+
+### 3.3. Frontmatter YAML trong file `.md`
 
 Bắt đầu từ dòng 1, bao quanh bởi `---`:
 
 | Trường | Bắt buộc | Kiểu / Ràng buộc | Ghi chú |
 | --- | --- | --- | --- |
-| `so_hieu` | Có | `string` không rỗng | Ví dụ: `"67/2026/NĐ-CP"` |
+| `so_hieu` | Có | `string` không rỗng | Ví dụ: `"TEST/0000/NĐ-CP"` (fixture) hoặc số hiệu thật |
 | `loai_van_ban` | Có | `string` không rỗng | Ví dụ: `"Luật"`, `"Nghị định"`, `"Thông tư"` |
 | `ten_van_ban` | Có | `string` không rỗng | Tên chính thức của văn bản |
 | `ngay_ban_hanh` | Có | `string` (`YYYY-MM-DD`) | Ngày ban hành theo ISO 8601 |
@@ -71,6 +78,7 @@ Bắt đầu từ dòng 1, bao quanh bởi `---`:
 | `sua_doi_van_ban` | Tùy chọn | `list[string]` | Danh sách số hiệu văn bản bị sửa đổi/bổ sung |
 | `nguon` | Tùy chọn | `string` | Ánh xạ từ `nguon_url` (hoặc `nguon`) trong `documents.yaml` |
 | `bi_danh` | Tùy chọn | `list[string]` | Tên gọi tắt / bí danh phục vụ truy xuất RAG |
+| `fixture` | Tùy chọn | `boolean` | Gắn `true` cho văn bản kiểm thử; bước ingest **PHẢI từ chối** |
 
 ---
 
@@ -78,19 +86,20 @@ Bắt đầu từ dòng 1, bao quanh bởi `---`:
 
 | Cấp | Thành phần | Mẫu chuẩn | Ví dụ |
 | --- | --- | --- | --- |
-| `#` (H1) | Tiêu đề văn bản | `# <Loại> <số hiệu> — <tên>` | `# Nghị định 67/2026/NĐ-CP — Quy định chi tiết...` |
+| `#` (H1) | Tiêu đề văn bản | `# <Loại> <số hiệu> — <tên>` | `# Nghị định TEST/0000/NĐ-CP — Quy định chi tiết...` |
 | `##` (H2) | Căn cứ ban hành | `## Căn cứ ban hành` | `## Căn cứ ban hành` |
 | `##` (H2) | Chương | `## Chương <Số>. <TÊN CHƯƠNG>` | `## Chương II. QUY HOẠCH ĐƯỜNG SẮT` |
 | `##` (H2) | Mục (thuộc Chương) | `## Chương <Số> – Mục <Số>. <Tên mục>` | `## Chương II – Mục 1. Đầu tư xây dựng` |
 | `##` (H2) | Mục (không có Chương) | `## Mục <Số>. <Tên mục>` | `## Mục 1. Quy định chung` |
-| `###` (H3) | Điều | `### Điều <Số>. <Tên điều> [<số hiệu>]` | `### Điều 5. Phạm vi điều chỉnh [67/2026/NĐ-CP]` |
-| `####` (H4) | Khoản (khi tách Điều dài) | `#### Khoản <N> – Điều <X> [<số hiệu>]` | `#### Khoản 2 – Điều 5 [67/2026/NĐ-CP]` |
-| `#####` (H5) | Điểm (khi tách Khoản dài) | `##### Điểm <c> – Khoản <N> – Điều <X> [<số hiệu>]` | `##### Điểm đ – Khoản 2 – Điều 5 [67/2026/NĐ-CP]` |
+| `###` (H3) | Điều | `### Điều <Số>. <Tên điều> [<số hiệu>]` | `### Điều 5. Phạm vi điều chỉnh [TEST/0000/NĐ-CP]` |
+| `####` (H4) | Khoản (khi tách Điều dài) | `#### Khoản <N> – Điều <X> [<số hiệu>]` | `#### Khoản 2 – Điều 5 [TEST/0000/NĐ-CP]` |
+| `#####` (H5) | Điểm (khi tách Khoản dài) | `##### Điểm <c> – Khoản <N> – Điều <X> [<số hiệu>]` | `##### Điểm đ – Khoản 2 – Điều 5 [TEST/0000/NĐ-CP]` |
 | `##` (H2) | Tiêu đề Phụ lục | `## PHỤ LỤC <Số>. <Tên phụ lục>` | `## PHỤ LỤC I. Danh mục dự án` |
-| `###` (H3) | Khối Phụ lục | `### Phụ lục <Số> [<số hiệu>]` | `### Phụ lục I [67/2026/NĐ-CP]` |
+| `###` (H3) | Khối Phụ lục | `### Phụ lục <Số> [<số hiệu>]` | `### Phụ lục I [TEST/0000/NĐ-CP]` |
 
 Quy tắc bổ sung:
 - Nếu Điều không có tên riêng: `### Điều <Số> [<số hiệu>]`.
+- Dòng dạng `Điều N. (được bãi bỏ)` vẫn là một Điều hợp lệ và được giữ nguyên trong `.md`.
 - Nếu Chương không có tên: `## Chương <Số>`.
 - Nếu Phụ lục không có số hiệu riêng: `## PHỤ LỤC. <Tên>` (hoặc `## PHỤ LỤC`) và `### Phụ lục [<số hiệu>]`.
 - Số Chương/Mục hỗ trợ cả chữ số La Mã (`I, II, III, IV...`) và chữ số Ả Rập (`1, 2, 3...`).
@@ -199,6 +208,12 @@ Sau dòng `Ngữ cảnh:` là 1 dòng trống trước khi vào nội dung.
   - Khối `Nơi nhận:` và chữ ký/đóng dấu cuối phần thân văn bản (lưu ý: **bảo toàn** toàn bộ `PHỤ LỤC` xuất hiện sau khối chữ ký).
   - Header/footer từ mọi section Word (`header`, `footer`, `first_page_*`, `even_page_*`), các dòng ngắn lặp lại $\ge 3$ lần ở thân văn bản, và mẫu số trang / Công báo (`Trang 1/20`, `- 12 -`, `CÔNG BÁO/Số ...`).
 
+- **Độ bền OOXML cho file `.docx` thực tế**:
+  - **Tracked changes**: `w:ins` và `w:moveTo` lấy nội dung; `w:del`, `w:delText` và `w:moveFrom` bỏ; phát `WARN` (`tracked_changes_detected`) nếu văn bản có thay đổi theo dõi.
+  - **Văn bản ẩn & Textbox**: run có `w:vanish` (đang bật) bị bỏ qua; mọi `w:txbxContent` phát `WARN` (`textbox_content`) kèm vị trí và trích đoạn để không mất dữ liệu âm thầm.
+  - **Inline container & Word fields**: hỗ trợ `w:hyperlink`, `w:fldSimple`, `w:fldChar`/`w:instrText` (chỉ lấy kết quả hiển thị giữa `separate` và `end`, bỏ mã trường), `w:smartTag`, `w:sdt` lồng nhiều cấp.
+  - **Ký tự đặc biệt & ngắt dòng mềm**: `w:br` trong một paragraph — nếu đoạn sau bắt đầu bằng mẫu Khoản (`1. `) hoặc Điểm (`a) `) hoặc gạch đầu dòng/heading thì tách thành đoạn/dòng riêng; `w:tab` chuyển thành khoảng trắng; `w:noBreakHyphen` chuyển thành `-`; bỏ `w:comment*` và `w:bookmark*`.
+
 ---
 
 ## 12. Tiêu chí kiểm chứng (`validate.py`)
@@ -209,8 +224,9 @@ Mỗi file `.md` được kiểm tra và xuất báo cáo JSON tại `data/repor
 | --- | --- | --- |
 | `frontmatter_schema` | `FAIL` | Đủ trường bắt buộc, đúng kiểu ngày ISO, đúng enum `trang_thai`, danh sách đúng kiểu |
 | `heading_suffix_and_context` | `FAIL` | Mọi `###`, `####`, `#####` kết thúc đúng `[<so_hieu>]` và dòng liền sau là `Ngữ cảnh: ...` |
-| `article_sequence` | `FAIL` | Số Điều tuần tự (hỗ trợ `3a`, `3đ`...), không trùng lặp, không lùi số, không nhảy cóc |
+| `article_sequence` | `FAIL` | Số Điều tuần tự (hỗ trợ `3a`, `3đ`..., giữ `Điều N. (được bãi bỏ)`), không trùng lặp/lùi số; tôn trọng `allowed_article_gaps` trong `documents.yaml` và ghi rõ các khoảng nhảy được cho phép |
 | `clause_sequence` | `FAIL` | Khoản trong mỗi Điều (ngoài quote/bảng/Phụ lục) bắt đầu từ `1` và tuần tự |
+| `khoan_numbers_preserved` | `FAIL` | Với mỗi Điều, danh sách số Khoản trong `.md` (xuất hiện dạng `"N. "` đầu dòng) khớp 100% danh sách số Khoản từ `.docx` sau khi phân giải auto-numbering |
 | `point_sequence` | `FAIL` / `WARN` | Điểm bắt đầu từ `a)`, đúng thứ tự bảng chữ cái pháp lý (`a, b, c, d, đ, e, ...`); thiếu `đ` giữa `d` và `e` phát `WARN` |
 | `article_count_match` | `FAIL` | Số `### Điều` trong `.md` khớp với bộ đếm regex độc lập trên text gốc `.docx` |
 | `table_count_match` | `FAIL` | Số bảng logic trong `.md` bằng số bảng nội dung trong `.docx` |
@@ -218,7 +234,7 @@ Mỗi file `.md` được kiểm tra và xuất báo cáo JSON tại `data/repor
 | `unicode_cleanliness` | `FAIL` | Không còn `Ð`, `ð`, NBSP, zero-width, soft hyphen, ký tự điều khiển; chuẩn NFC |
 | `quote_mode_integrity` | `FAIL` | `quote_mode` đóng đủ, không có heading (`###`...) bên trong blockquote `>` |
 | `token_distribution` | `WARN` / `INFO` | Thống kê phân bố token mỗi Điều (`min/max/mean/median/p95`); phát `WARN` cho Điều/Khoản vượt `max_tokens` mà chưa tách |
-| `unresolved_numbering` | `WARN` | Các đoạn có auto-numbering trong `.docx` không phân giải được từ `numbering.xml` |
+| `conversion_warnings` | `WARN` | Cảnh báo từ bước trích xuất: `unresolved_numbering`, `tracked_changes_detected`, `textbox_content`, `article_number_gap` |
 
 ---
 
@@ -229,8 +245,8 @@ Mỗi file `.md` được kiểm tra và xuất báo cáo JSON tại `data/repor
 legalmd convert data/raw/*.docx --meta metadata/documents.yaml --out data/normalized/
 
 # Kiểm chứng 1 file hoặc toàn bộ thư mục normalized (xuất JSON report vào data/reports/)
-legalmd validate data/normalized/ --raw-dir data/raw/ --report-dir data/reports/
+legalmd validate data/normalized/ --raw-dir data/raw/ --report-dir data/reports/ --meta metadata/documents.yaml
 
 # Xuất báo cáo HTML side-by-side (docx vs md) cho 10 Điều ngẫu nhiên + mọi bảng
-legalmd review "67/2026/NĐ-CP" --normalized-dir data/normalized/ --raw-dir data/raw/
+legalmd review "TEST/0000/NĐ-CP" --normalized-dir data/normalized/ --raw-dir data/raw/
 ```

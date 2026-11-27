@@ -23,8 +23,11 @@ from legalmd.clean import (
     so_hieu_to_slug,
 )
 from legalmd.classify import (
+    BlockKind,
     classify_article_progression,
     classify_blocks,
+    missing_articles_between,
+    normalize_allowed_gaps,
     parse_article_num,
 )
 from legalmd.extract_docx import ConversionWarning, ParagraphBlock, TableBlock, extract_docx
@@ -163,6 +166,9 @@ def _check_frontmatter(fm: dict[str, Any] | None, err: str | None) -> CheckResul
             ):
                 errors.append(f"Field '{list_field}' must be a list of strings")
 
+    if "fixture" in fm and fm["fixture"] is not None and not isinstance(fm["fixture"], bool):
+        errors.append("Field 'fixture' must be a boolean")
+
     if errors:
         return CheckResult(
             "frontmatter_schema",
@@ -227,10 +233,15 @@ def _check_headings_and_context(body: str, so_hieu: str) -> CheckResult:
     )
 
 
-def _check_article_sequence(body: str) -> tuple[CheckResult, list[str]]:
+def _check_article_sequence(
+    body: str,
+    allowed_article_gaps: Any = None,
+) -> tuple[CheckResult, list[str], list[dict[str, Any]]]:
     article_nums: list[str] = []
     seen: set[str] = set()
     errors: list[dict[str, Any]] = []
+    allowed_gaps_applied: list[dict[str, Any]] = []
+    allowed_set = normalize_allowed_gaps(allowed_article_gaps)
     prev: tuple[int, str] | None = None
 
     for line_no, line in enumerate(body.splitlines(), start=1):
@@ -246,7 +257,30 @@ def _check_article_sequence(body: str) -> tuple[CheckResult, list[str]]:
         seen.add(num_str)
         parsed = parse_article_num(num_str)
         prog = classify_article_progression(prev, parsed)
-        if prog != "sequential":
+        if prog == "gap":
+            missing = missing_articles_between(prev, parsed)
+            unallowed = [x for x in missing if x not in allowed_set]
+            if missing and not unallowed:
+                allowed_gaps_applied.append(
+                    {
+                        "line": line_no,
+                        "prev": f"{prev[0]}{prev[1]}" if prev else None,
+                        "next": num_str,
+                        "skipped_articles": missing,
+                    }
+                )
+            else:
+                errors.append(
+                    {
+                        "line": line_no,
+                        "article": num_str,
+                        "prev": f"{prev[0]}{prev[1]}" if prev else None,
+                        "missing": missing,
+                        "unallowed_missing": unallowed,
+                        "issue": f"Non-sequential article number Điều {num_str} (gap; unallowed missing: {unallowed})",
+                    }
+                )
+        elif prog != "sequential":
             errors.append(
                 {
                     "line": line_no,
@@ -263,18 +297,37 @@ def _check_article_sequence(body: str) -> tuple[CheckResult, list[str]]:
                 "article_sequence",
                 "FAIL",
                 f"Found {len(errors)} article numbering issue(s) across {len(article_nums)} articles",
-                {"article_count": len(article_nums), "errors": errors},
+                {
+                    "article_count": len(article_nums),
+                    "errors": errors,
+                    "allowed_gaps_applied": allowed_gaps_applied,
+                },
             ),
             article_nums,
+            allowed_gaps_applied,
         )
+
+    if allowed_gaps_applied:
+        skipped_flat = [x for g in allowed_gaps_applied for x in g["skipped_articles"]]
+        msg = (
+            f"All {len(article_nums)} articles are sequential with no duplicates "
+            f"(allowed_article_gaps applied: {skipped_flat})"
+        )
+    else:
+        msg = f"All {len(article_nums)} articles are sequential with no duplicates"
+
     return (
         CheckResult(
             "article_sequence",
             "PASS",
-            f"All {len(article_nums)} articles are sequential with no duplicates",
-            {"article_count": len(article_nums)},
+            msg,
+            {
+                "article_count": len(article_nums),
+                "allowed_gaps_applied": allowed_gaps_applied,
+            },
         ),
         article_nums,
+        allowed_gaps_applied,
     )
 
 
@@ -722,9 +775,152 @@ def _check_token_distribution(
     return res, stats
 
 
-def _independent_count_docx_articles(cleaned_blocks: list[Any]) -> list[str]:
+def _extract_md_khoan_numbers_by_article(body: str) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Extract per-article clause numbers literally appearing as 'N. ' at start of line (and '> N. ' in quotes)."""
+    direct: dict[str, list[str]] = {}
+    quoted: dict[str, list[str]] = {}
+    cur_art: str | None = None
+    in_appendix = False
+    in_html_table = False
+
+    re_direct_khoan = re.compile(r"^(\d+[a-zđ]?)\.\s+")
+    re_quote_khoan = re.compile(r"^>\s*(?:[“\"])?(\d+[a-zđ]?)\.\s+")
+
+    for raw_line in body.splitlines():
+        s = raw_line.strip()
+        if not s:
+            continue
+        if s.startswith("<table"):
+            in_html_table = True
+        if "</table>" in s:
+            in_html_table = False
+            continue
+        if in_html_table:
+            continue
+        if s.startswith("## PHỤ LỤC") or s.startswith("### Phụ lục"):
+            in_appendix = True
+            cur_art = None
+            continue
+        if in_appendix:
+            continue
+        m_art = re.match(r"^###\s+Điều\s+(\d+[a-zđ]?)(?:\.|\s|$)", s)
+        if m_art:
+            cur_art = m_art.group(1)
+            direct.setdefault(cur_art, [])
+            quoted.setdefault(cur_art, [])
+            continue
+        if s.startswith("## "):
+            cur_art = None
+            continue
+        if cur_art is None:
+            continue
+        if s.startswith("#") or s.startswith("Ngữ cảnh:") or s.startswith("|") or s.startswith("Chú thích:") or s.startswith("<!--"):
+            continue
+
+        if raw_line.startswith(">"):
+            mq = re_quote_khoan.match(raw_line)
+            if mq:
+                quoted[cur_art].append(mq.group(1))
+        else:
+            # Must literally begin at column 0 as "N. " (no leading spaces!)
+            md = re_direct_khoan.match(raw_line)
+            if md:
+                direct[cur_art].append(md.group(1))
+
+    return direct, quoted
+
+
+def _extract_docx_khoan_numbers_by_article(
+    classified_blocks: list[Any],
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Extract per-article clause numbers from classified docx blocks (after auto-numbering resolution)."""
+    direct: dict[str, list[str]] = {}
+    quoted: dict[str, list[str]] = {}
+    cur_art: str | None = None
+    re_quote_khoan = re.compile(r"^(?:[“\"])?(\d+[a-zđ]?)\.\s+")
+
+    for blk in classified_blocks:
+        if blk.kind == BlockKind.APPENDIX:
+            cur_art = None
+            continue
+        if blk.kind == BlockKind.ARTICLE:
+            cur_art = blk.num
+            direct.setdefault(cur_art, [])
+            quoted.setdefault(cur_art, [])
+            continue
+        if cur_art is None:
+            continue
+        if blk.kind == BlockKind.CLAUSE:
+            direct[cur_art].append(blk.num)
+        elif blk.kind == BlockKind.QUOTE:
+            mq = re_quote_khoan.match(blk.text.strip())
+            if mq:
+                quoted[cur_art].append(mq.group(1))
+
+    return direct, quoted
+
+
+def _check_khoan_numbers_preserved(
+    body: str,
+    classified_blocks: list[Any],
+) -> CheckResult:
+    md_direct, md_quoted = _extract_md_khoan_numbers_by_article(body)
+    docx_direct, docx_quoted = _extract_docx_khoan_numbers_by_article(classified_blocks)
+
+    all_articles = list(dict.fromkeys(list(docx_direct.keys()) + list(md_direct.keys())))
+    mismatches: list[dict[str, Any]] = []
+    total_direct = 0
+    total_quoted = 0
+
+    for art in all_articles:
+        d_list = docx_direct.get(art, [])
+        m_list = md_direct.get(art, [])
+        dq_list = docx_quoted.get(art, [])
+        mq_list = md_quoted.get(art, [])
+        total_direct += len(d_list)
+        total_quoted += len(dq_list)
+
+        if d_list != m_list:
+            mismatches.append(
+                {
+                    "article": f"Điều {art}",
+                    "scope": "direct",
+                    "docx_khoan": d_list,
+                    "md_khoan": m_list,
+                }
+            )
+        if dq_list != mq_list:
+            mismatches.append(
+                {
+                    "article": f"Điều {art}",
+                    "scope": "quote_mode",
+                    "docx_khoan": dq_list,
+                    "md_khoan": mq_list,
+                }
+            )
+
+    if mismatches:
+        return CheckResult(
+            "khoan_numbers_preserved",
+            "FAIL",
+            f"Khoản numbers mismatch in {len(mismatches)} article scope(s) between docx and md",
+            {"mismatches": mismatches, "total_direct_khoan": total_direct, "total_quoted_khoan": total_quoted},
+        )
+    return CheckResult(
+        "khoan_numbers_preserved",
+        "PASS",
+        f"All {total_direct} direct Khoản and {total_quoted} quoted Khoản numbers preserved verbatim as 'N. ' across {len(all_articles)} articles",
+        {"total_direct_khoan": total_direct, "total_quoted_khoan": total_quoted, "article_count": len(all_articles)},
+    )
+
+
+def _independent_count_docx_articles(
+    cleaned_blocks: list[Any],
+    allowed_article_gaps: Any = None,
+) -> list[str]:
     """Independently count real Điều headings in cleaned docx text using raw regex + quote/appendix guards."""
     found: list[str] = []
+    allowed_set = normalize_allowed_gaps(allowed_article_gaps)
     in_quote = False
     quote_style = "curly"
     quote_depth = 0
@@ -797,9 +993,14 @@ def _independent_count_docx_articles(cleaned_blocks: list[Any]) -> list[str]:
                 if prog == "sequential" and (len(txt) <= 260 or blk.leading_bold or blk.is_bold):
                     found.append(num_str)
                     prev = parsed
-                elif prog == "gap" and (blk.leading_bold or blk.is_bold) and len(txt) <= 200:
-                    found.append(num_str)
-                    prev = parsed
+                elif prog == "gap":
+                    missing = missing_articles_between(prev, parsed)
+                    all_allowed = bool(missing) and all(x in allowed_set for x in missing)
+                    if (all_allowed and (len(txt) <= 260 or blk.leading_bold or blk.is_bold)) or (
+                        (blk.leading_bold or blk.is_bold) and len(txt) <= 200
+                    ):
+                        found.append(num_str)
+                        prev = parsed
                 elif prog == "backward_or_dup" and blk.is_bold and len(txt) <= 150 and punct in (".", ":"):
                     found.append(num_str)
                     prev = parsed
@@ -1003,6 +1204,7 @@ def validate_markdown(
     max_tokens: int = 1200,
     chars_per_token: float = 3.5,
     preservation_threshold: float = 0.99,
+    allowed_article_gaps: Any = None,
 ) -> ValidationReport:
     """Validate a rendered legal Markdown file (optionally cross-checking against source .docx)."""
     md_file = Path(md_path)
@@ -1025,10 +1227,14 @@ def validate_markdown(
             CheckResult("heading_suffix_and_context", "FAIL", "Cannot verify heading suffix without so_hieu")
         )
 
-    # 3. Article sequence
-    art_check, md_articles = _check_article_sequence(body)
+    # 3. Article sequence (respecting allowed_article_gaps)
+    art_check, md_articles, allowed_gaps_applied = _check_article_sequence(
+        body, allowed_article_gaps=allowed_article_gaps
+    )
     checks.append(art_check)
     metrics["md_article_count"] = len(md_articles)
+    if allowed_gaps_applied:
+        metrics["allowed_article_gaps_applied"] = allowed_gaps_applied
 
     # 4 & 5. Clause & Point sequences
     clause_check, point_check = _check_clause_and_point_sequences(body)
@@ -1065,11 +1271,15 @@ def validate_markdown(
     if docx_path is not None and Path(docx_path).exists():
         extracted = extract_docx(docx_path)
         cleaned_blocks, _ = clean_blocks(extracted.blocks, extracted.header_footer_texts)
-        _, cls_warnings = classify_blocks(cleaned_blocks)
+        classified_blocks, cls_warnings = classify_blocks(
+            cleaned_blocks, allowed_article_gaps=allowed_article_gaps
+        )
         conv_warnings = list(extracted.warnings) + list(cls_warnings)
 
         # Independent article count match
-        docx_articles = _independent_count_docx_articles(cleaned_blocks)
+        docx_articles = _independent_count_docx_articles(
+            cleaned_blocks, allowed_article_gaps=allowed_article_gaps
+        )
         metrics["docx_article_count"] = len(docx_articles)
         if len(md_articles) != len(docx_articles):
             checks.append(
@@ -1089,6 +1299,9 @@ def validate_markdown(
                     {"count": len(md_articles)},
                 )
             )
+
+        # Khoản numbers preserved verbatim ("N. " at start of line) per article
+        checks.append(_check_khoan_numbers_preserved(body, classified_blocks))
 
         # Table count match
         metrics["docx_total_tables"] = extracted.total_tables

@@ -41,10 +41,10 @@ def _convert_doc_to_md(
 
 
 def test_so_hieu_slug_naming() -> None:
-    assert so_hieu_to_slug("67/2026/NĐ-CP") == "67-2026-ND-CP"
-    assert so_hieu_to_slug("56/2025/QH15") == "56-2025-QH15"
-    assert so_hieu_to_slug("12/2024/TT-BGTVT") == "12-2024-TT-BGTVT"
-    assert so_hieu_to_slug("03/2026/QĐ-TTg") == "03-2026-QD-TTg"
+    assert so_hieu_to_slug("TEST/0000/NĐ-CP") == "TEST-0000-ND-CP"
+    assert so_hieu_to_slug("TEST/2025/QH15") == "TEST-2025-QH15"
+    assert so_hieu_to_slug("TEST/2024/TT-BGTVT") == "TEST-2024-TT-BGTVT"
+    assert so_hieu_to_slug("TEST/2026/QĐ-TTg") == "TEST-2026-QD-TTg"
 
 
 def test_body_order_interleaved_paragraphs_and_tables(tmp_path: Path) -> None:
@@ -206,15 +206,15 @@ def test_article_suffix_and_in_sentence_reference_distinction(tmp_path: Path) ->
     md, _, _, _, _ = _convert_doc_to_md(p)
     h3_lines = [ln for ln in md.splitlines() if ln.startswith("### ")]
     assert h3_lines == [
-        "### Điều 1. Quy định chung [67/2026/NĐ-CP]",
-        "### Điều 2. Đối tượng áp dụng [67/2026/NĐ-CP]",
-        "### Điều 3. Quản lý hạ tầng [67/2026/NĐ-CP]",
-        "### Điều 3a. Bổ sung cơ chế đặc thù [67/2026/NĐ-CP]",
-        "### Điều 3đ. Quy định chuyển tiếp đặc biệt [67/2026/NĐ-CP]",
-        "### Điều 4. Tổ chức thực hiện [67/2026/NĐ-CP]",
+        "### Điều 1. Quy định chung [TEST/0000/NĐ-CP]",
+        "### Điều 2. Đối tượng áp dụng [TEST/0000/NĐ-CP]",
+        "### Điều 3. Quản lý hạ tầng [TEST/0000/NĐ-CP]",
+        "### Điều 3a. Bổ sung cơ chế đặc thù [TEST/0000/NĐ-CP]",
+        "### Điều 3đ. Quy định chuyển tiếp đặc biệt [TEST/0000/NĐ-CP]",
+        "### Điều 4. Tổ chức thực hiện [TEST/0000/NĐ-CP]",
     ]
     # Validate passes with 0 FAIL
-    md_path = tmp_path / "67-2026-ND-CP.md"
+    md_path = tmp_path / "TEST-0000-ND-CP.md"
     md_path.write_text(md, encoding="utf-8")
     report = validate_markdown(md_path, docx_path=p)
     assert report.status == "PASS", report.to_dict()
@@ -239,10 +239,10 @@ def test_chapters_and_sections_roman_and_arabic_and_two_line(tmp_path: Path) -> 
     md, _, _, _, _ = _convert_doc_to_md(p)
     assert "## Chương I. NHỮNG QUY ĐỊNH CHUNG" in md
     assert "## Chương I – Mục 1. Phạm vi và đối tượng" in md
-    assert "Ngữ cảnh: Nghị định 67/2026/NĐ-CP – Chương I – Mục 1 – Điều 1" in md
+    assert "Ngữ cảnh: Nghị định TEST/0000/NĐ-CP – Chương I – Mục 1 – Điều 1" in md
     assert "## Chương 2. QUẢN LÝ AN TOÀN" in md
     assert "## Chương 2 – Mục II. Quy chuẩn kỹ thuật" in md
-    assert "Ngữ cảnh: Nghị định 67/2026/NĐ-CP – Chương 2 – Mục II – Điều 2" in md
+    assert "Ngữ cảnh: Nghị định TEST/0000/NĐ-CP – Chương 2 – Mục II – Điều 2" in md
 
 
 def test_header_footer_repeated_lines_and_cong_bao_stripping(tmp_path: Path) -> None:
@@ -284,7 +284,7 @@ def test_preamble_grouped_under_can_cu_ban_hanh(tmp_path: Path) -> None:
     add_para(doc, "CHÍNH PHỦ", bold=True, center=True)
     add_para(doc, "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", bold=True, center=True)
     add_para(doc, "Độc lập - Tự do - Hạnh phúc", bold=True, center=True)
-    add_para(doc, "Số: 67/2026/NĐ-CP", center=True)
+    add_para(doc, "Số: TEST/0000/NĐ-CP", center=True)
     add_para(doc, "Hà Nội, ngày 15 tháng 3 năm 2026", italic=True)
     add_para(doc, "NGHỊ ĐỊNH", bold=True, center=True)
     add_para(doc, "Quy định chi tiết một số điều của Luật Đường sắt", bold=True, center=True)
@@ -370,7 +370,7 @@ def test_tables_complex_nested_and_multilevel_header_html_fallback(tmp_path: Pat
     assert "Bắc Nam" in md
     assert "Con 1" in md and "Con 2" in md
 
-    md_path = tmp_path / "67-2026-ND-CP.md"
+    md_path = tmp_path / "TEST-0000-ND-CP.md"
     md_path.write_text(md, encoding="utf-8")
     report = validate_markdown(md_path, docx_path=p)
     assert report.metrics["md_table_count"] == 2
@@ -395,7 +395,7 @@ def test_tables_long_split_repeating_header(tmp_path: Path) -> None:
     assert md.count("| STT | Nội dung hạng mục |") == 3  # 15 + 15 + 5 rows
     assert md.count("<!-- table-continuation -->") == 2
 
-    md_path = tmp_path / "67-2026-ND-CP.md"
+    md_path = tmp_path / "TEST-0000-ND-CP.md"
     md_path.write_text(md, encoding="utf-8")
     report = validate_markdown(md_path, docx_path=p)
     assert report.metrics["md_table_count"] == 1
@@ -429,7 +429,7 @@ def test_quote_mode_amendment_decree_no_fake_headings(tmp_path: Path) -> None:
     # Ensure NO heading inside blockquote
     assert not any(ln.startswith(">") and "###" in ln for ln in md.splitlines())
 
-    md_path = tmp_path / "67-2026-ND-CP.md"
+    md_path = tmp_path / "TEST-0000-ND-CP.md"
     md_path.write_text(md, encoding="utf-8")
     report = validate_markdown(md_path, docx_path=p)
     assert report.status == "PASS", report.to_dict()
@@ -483,16 +483,16 @@ def test_long_article_splits_into_khoan_and_diem(tmp_path: Path) -> None:
 
     # Set max_tokens=200 so Điều 1 splits into #### Khoản 1 & #### Khoản 2, and Khoản 1 splits into ##### Điểm a..đ
     md, _, _, _, _ = _convert_doc_to_md(p, config=RenderConfig(max_tokens=200, chars_per_token=3.5))
-    assert "### Điều 1. Trách nhiệm chi tiết [67/2026/NĐ-CP]\nNgữ cảnh: Nghị định 67/2026/NĐ-CP – Chương I – Điều 1" in md
-    assert "#### Khoản 1 – Điều 1 [67/2026/NĐ-CP]\nNgữ cảnh: Nghị định 67/2026/NĐ-CP – Chương I – Điều 1 – Khoản 1" in md
-    assert "##### Điểm a – Khoản 1 – Điều 1 [67/2026/NĐ-CP]\nNgữ cảnh: Nghị định 67/2026/NĐ-CP – Chương I – Điều 1 – Khoản 1 – Điểm a" in md
-    assert "##### Điểm đ – Khoản 1 – Điều 1 [67/2026/NĐ-CP]\nNgữ cảnh: Nghị định 67/2026/NĐ-CP – Chương I – Điều 1 – Khoản 1 – Điểm đ" in md
-    assert "#### Khoản 2 – Điều 1 [67/2026/NĐ-CP]\nNgữ cảnh: Nghị định 67/2026/NĐ-CP – Chương I – Điều 1 – Khoản 2" in md
+    assert "### Điều 1. Trách nhiệm chi tiết [TEST/0000/NĐ-CP]\nNgữ cảnh: Nghị định TEST/0000/NĐ-CP – Chương I – Điều 1" in md
+    assert "#### Khoản 1 – Điều 1 [TEST/0000/NĐ-CP]\nNgữ cảnh: Nghị định TEST/0000/NĐ-CP – Chương I – Điều 1 – Khoản 1" in md
+    assert "##### Điểm a – Khoản 1 – Điều 1 [TEST/0000/NĐ-CP]\nNgữ cảnh: Nghị định TEST/0000/NĐ-CP – Chương I – Điều 1 – Khoản 1 – Điểm a" in md
+    assert "##### Điểm đ – Khoản 1 – Điều 1 [TEST/0000/NĐ-CP]\nNgữ cảnh: Nghị định TEST/0000/NĐ-CP – Chương I – Điều 1 – Khoản 1 – Điểm đ" in md
+    assert "#### Khoản 2 – Điều 1 [TEST/0000/NĐ-CP]\nNgữ cảnh: Nghị định TEST/0000/NĐ-CP – Chương I – Điều 1 – Khoản 2" in md
     # Original numbering preserved in body text
     assert "\n1. Trách nhiệm của tổ chức vận tải bao gồm các điểm sau đây:" in md
     assert "\nđ) Thực hiện bảo hiểm bắt buộc" in md
 
-    md_path = tmp_path / "67-2026-ND-CP.md"
+    md_path = tmp_path / "TEST-0000-ND-CP.md"
     md_path.write_text(md, encoding="utf-8")
     report = validate_markdown(md_path, docx_path=p, max_tokens=200)
     assert report.status == "PASS", report.to_dict()
@@ -521,7 +521,7 @@ def test_signature_stripped_but_appendix_preserved(tmp_path: Path) -> None:
     assert "TM. CHÍNH PHỦ" not in md
     assert "Nguyễn Văn B" not in md
     assert "## PHỤ LỤC I. MẪU ĐƠN ĐỀ NGHỊ CẤP PHÉP" in md
-    assert "### Phụ lục I [67/2026/NĐ-CP]\nNgữ cảnh: Nghị định 67/2026/NĐ-CP – Phụ lục I" in md
+    assert "### Phụ lục I [TEST/0000/NĐ-CP]\nNgữ cảnh: Nghị định TEST/0000/NĐ-CP – Phụ lục I" in md
     assert "Nội dung hướng dẫn kê khai mẫu đơn." in md
 
 
@@ -537,9 +537,9 @@ def test_inline_bold_article_heading_with_body_same_paragraph(tmp_path: Path) ->
     doc.save(str(p))
 
     md, _, _, _, _ = _convert_doc_to_md(p)
-    assert "### Điều 1. Phạm vi điều chỉnh [67/2026/NĐ-CP]" in md
+    assert "### Điều 1. Phạm vi điều chỉnh [TEST/0000/NĐ-CP]" in md
     assert "Nghị định này quy định chi tiết việc quản lý an toàn chạy tàu." in md
-    md_path = tmp_path / "67-2026-ND-CP.md"
+    md_path = tmp_path / "TEST-0000-ND-CP.md"
     md_path.write_text(md, encoding="utf-8")
     report = validate_markdown(md_path, docx_path=p)
     assert report.status == "PASS", report.to_dict()

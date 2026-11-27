@@ -108,6 +108,21 @@ def find_docx_for_so_hieu(
     return None
 
 
+def _find_meta_entry_for_so_hieu(
+    so_hieu: str,
+    meta_entries: list[dict[str, Any]] | None,
+) -> dict[str, Any] | None:
+    if not meta_entries:
+        return None
+    slug = so_hieu_to_slug(so_hieu).lower()
+    norm = normalize_unicode(so_hieu).lower()
+    for e in meta_entries:
+        sh = normalize_unicode(str(e.get("so_hieu", "")))
+        if sh and (sh.lower() == norm or so_hieu_to_slug(sh).lower() == slug):
+            return e
+    return None
+
+
 def convert_single_docx(
     docx_path: Path,
     meta_entries: list[dict[str, Any]],
@@ -131,7 +146,9 @@ def convert_single_docx(
         )
 
     cleaned_blocks, _ = clean_blocks(extracted.blocks, extracted.header_footer_texts)
-    classified, cls_warnings = classify_blocks(cleaned_blocks)
+    classified, cls_warnings = classify_blocks(
+        cleaned_blocks, allowed_article_gaps=meta.get("allowed_article_gaps")
+    )
     tree = build_tree(classified)
     md_text = render_markdown(tree, meta, config=config)
 
@@ -222,12 +239,15 @@ def cmd_validate(args: argparse.Namespace) -> int:
         fm, _, _ = parse_frontmatter(md_text)
         so_hieu = str(fm.get("so_hieu", md_file.stem)) if isinstance(fm, dict) else md_file.stem
         docx_path = find_docx_for_so_hieu(so_hieu, raw_dir, meta_entries)
+        meta_entry = _find_meta_entry_for_so_hieu(so_hieu, meta_entries)
+        allowed_gaps = meta_entry.get("allowed_article_gaps") if meta_entry else None
 
         report = validate_markdown(
             md_file,
             docx_path=docx_path,
             max_tokens=args.max_tokens,
             chars_per_token=args.chars_per_token,
+            allowed_article_gaps=allowed_gaps,
         )
         slug = so_hieu_to_slug(report.so_hieu) if report.so_hieu else md_file.stem
         report_path = report.save_json(report_dir / f"{slug}.json")
@@ -319,6 +339,7 @@ def generate_review_html(
     seed: int | None = None,
     max_tokens: int = 1200,
     chars_per_token: float = 3.5,
+    allowed_article_gaps: Any = None,
 ) -> Path:
     """Generate a self-contained side-by-side HTML review report (10 random Điều + all tables)."""
     md_text = md_path.read_text(encoding="utf-8")
@@ -328,6 +349,7 @@ def generate_review_html(
         docx_path=docx_path,
         max_tokens=max_tokens,
         chars_per_token=chars_per_token,
+        allowed_article_gaps=allowed_article_gaps,
     )
     md_articles = _extract_md_articles_map(body)
 
@@ -336,7 +358,7 @@ def generate_review_html(
     if docx_path and docx_path.exists():
         extracted = extract_docx(docx_path)
         cleaned, _ = clean_blocks(extracted.blocks, extracted.header_footer_texts)
-        classified, _ = classify_blocks(cleaned)
+        classified, _ = classify_blocks(cleaned, allowed_article_gaps=allowed_article_gaps)
         tree = build_tree(classified)
         for art in tree.iter_articles():
             docx_articles[art.num] = _article_node_to_plain_docx_text(art)
@@ -491,6 +513,8 @@ def cmd_review(args: argparse.Namespace) -> int:
 
     raw_dir = Path(args.raw_dir) if args.raw_dir else None
     docx_path = find_docx_for_so_hieu(args.so_hieu, raw_dir, meta_entries)
+    meta_entry = _find_meta_entry_for_so_hieu(args.so_hieu, meta_entries)
+    allowed_gaps = meta_entry.get("allowed_article_gaps") if meta_entry else None
 
     out_path = Path(args.out) if args.out else Path(args.report_dir) / f"{slug}.review.html"
     generated = generate_review_html(
@@ -502,6 +526,7 @@ def cmd_review(args: argparse.Namespace) -> int:
         seed=args.seed,
         max_tokens=args.max_tokens,
         chars_per_token=args.chars_per_token,
+        allowed_article_gaps=allowed_gaps,
     )
     print(f"[OK] Generated review HTML: {generated}")
     return 0
@@ -537,7 +562,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # review
     p_rev = sub.add_parser("review", help="Generate side-by-side HTML review (10 random Điều + all tables)")
-    p_rev.add_argument("so_hieu", help="Document number (e.g. '67/2026/NĐ-CP') or slug")
+    p_rev.add_argument("so_hieu", help="Document number (e.g. 'TEST/0000/NĐ-CP') or slug")
     p_rev.add_argument("--normalized-dir", default="data/normalized", help="Directory containing normalized .md files")
     p_rev.add_argument("--raw-dir", default="data/raw", help="Directory containing source .docx files")
     p_rev.add_argument("--report-dir", default="data/reports", help="Directory to write review HTML")

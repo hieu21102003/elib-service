@@ -13,24 +13,24 @@ from legalmd.validate import validate_markdown
 from conftest import build_synthetic_comprehensive_docx, default_metadata
 
 
-def _write_md(tmp_path: Path, content: str, name: str = "67-2026-ND-CP.md") -> Path:
+def _write_md(tmp_path: Path, content: str, name: str = "TEST-0000-ND-CP.md") -> Path:
     p = tmp_path / name
     p.write_text(content, encoding="utf-8")
     return p
 
 
 VALID_MINIMAL_MD = """---
-so_hieu: "67/2026/NĐ-CP"
+so_hieu: "TEST/0000/NĐ-CP"
 loai_van_ban: "Nghị định"
 ten_van_ban: "Quy định chi tiết"
 ngay_ban_hanh: "2026-03-15"
 trang_thai: "con_hieu_luc"
 ---
 
-# Nghị định 67/2026/NĐ-CP — Quy định chi tiết
+# Nghị định TEST/0000/NĐ-CP — Quy định chi tiết
 
-### Điều 1. Phạm vi [67/2026/NĐ-CP]
-Ngữ cảnh: Nghị định 67/2026/NĐ-CP – Điều 1
+### Điều 1. Phạm vi [TEST/0000/NĐ-CP]
+Ngữ cảnh: Nghị định TEST/0000/NĐ-CP – Điều 1
 
 1. Khoản một:
 
@@ -60,7 +60,7 @@ def test_validate_catches_invalid_frontmatter(tmp_path: Path) -> None:
 
 def test_validate_catches_missing_heading_suffix_and_context(tmp_path: Path) -> None:
     bad_md = VALID_MINIMAL_MD.replace(
-        "### Điều 1. Phạm vi [67/2026/NĐ-CP]\nNgữ cảnh: Nghị định 67/2026/NĐ-CP – Điều 1",
+        "### Điều 1. Phạm vi [TEST/0000/NĐ-CP]\nNgữ cảnh: Nghị định TEST/0000/NĐ-CP – Điều 1",
         "### Điều 1. Phạm vi\nKhông phải dòng ngữ cảnh",
     )
     p = _write_md(tmp_path, bad_md)
@@ -72,8 +72,8 @@ def test_validate_catches_missing_heading_suffix_and_context(tmp_path: Path) -> 
 def test_validate_catches_duplicate_and_non_sequential_articles(tmp_path: Path) -> None:
     bad_md = (
         VALID_MINIMAL_MD
-        + "\n### Điều 3. Nhảy cóc [67/2026/NĐ-CP]\nNgữ cảnh: Nghị định 67/2026/NĐ-CP – Điều 3\n\nNội dung.\n"
-        + "\n### Điều 3. Trùng số [67/2026/NĐ-CP]\nNgữ cảnh: Nghị định 67/2026/NĐ-CP – Điều 3\n\nNội dung.\n"
+        + "\n### Điều 3. Nhảy cóc [TEST/0000/NĐ-CP]\nNgữ cảnh: Nghị định TEST/0000/NĐ-CP – Điều 3\n\nNội dung.\n"
+        + "\n### Điều 3. Trùng số [TEST/0000/NĐ-CP]\nNgữ cảnh: Nghị định TEST/0000/NĐ-CP – Điều 3\n\nNội dung.\n"
     )
     p = _write_md(tmp_path, bad_md)
     report = validate_markdown(p)
@@ -132,7 +132,7 @@ def test_validate_warns_on_oversized_unsplit_article(tmp_path: Path) -> None:
 
 
 def test_validate_catches_content_loss_below_99_percent(tmp_path: Path) -> None:
-    docx_path = build_synthetic_comprehensive_docx(tmp_path / "67-2026-ND-CP.docx")
+    docx_path = build_synthetic_comprehensive_docx(tmp_path / "TEST-0000-ND-CP.docx")
     meta_path = tmp_path / "documents.yaml"
     meta_path.write_text(
         yaml.safe_dump({"documents": [default_metadata()]}, allow_unicode=True, sort_keys=False),
@@ -140,7 +140,7 @@ def test_validate_catches_content_loss_below_99_percent(tmp_path: Path) -> None:
     )
     out_dir = tmp_path / "out"
     assert cli_main(["convert", str(docx_path), "--meta", str(meta_path), "--out", str(out_dir)]) == 0
-    md_file = out_dir / "67-2026-ND-CP.md"
+    md_file = out_dir / "TEST-0000-ND-CP.md"
     original = md_file.read_text(encoding="utf-8")
     # Deliberately drop a large chunk of text from Điều 4
     damaged = original.replace("kiểm định chất lượng công trình cầu hầm đường sắt, ", "")
@@ -155,7 +155,7 @@ def test_validate_catches_unclosed_quote_mode_from_docx(tmp_path: Path) -> None:
     from docx import Document
     from conftest import add_para
 
-    docx_path = tmp_path / "67-2026-ND-CP.docx"
+    docx_path = tmp_path / "TEST-0000-ND-CP.docx"
     doc = Document()
     add_para(doc, "Điều 1. Sửa đổi quy định", bold=True)
     add_para(doc, "1. Sửa đổi Điều 5 như sau:")
@@ -169,7 +169,7 @@ def test_validate_catches_unclosed_quote_mode_from_docx(tmp_path: Path) -> None:
     )
     out_dir = tmp_path / "out"
     assert cli_main(["convert", str(docx_path), "--meta", str(meta_path), "--out", str(out_dir)]) == 0
-    md_file = out_dir / "67-2026-ND-CP.md"
+    md_file = out_dir / "TEST-0000-ND-CP.md"
     report = validate_markdown(md_file, docx_path=docx_path)
     assert report.status == "FAIL"
     assert any(f["name"] == "quote_mode_integrity" for f in report.failures)
@@ -182,7 +182,7 @@ def test_cli_end_to_end_convert_validate_review(tmp_path: Path) -> None:
     report_dir = tmp_path / "reports"
     meta_path = tmp_path / "documents.yaml"
 
-    docx_path = build_synthetic_comprehensive_docx(raw_dir / "67-2026-ND-CP.docx")
+    docx_path = build_synthetic_comprehensive_docx(raw_dir / "TEST-0000-ND-CP.docx")
     meta_path.write_text(
         yaml.safe_dump({"documents": [default_metadata()]}, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
@@ -200,23 +200,25 @@ def test_cli_end_to_end_convert_validate_review(tmp_path: Path) -> None:
         ]
     )
     assert rc_conv == 0
-    out_md = norm_dir / "67-2026-ND-CP.md"
+    out_md = norm_dir / "TEST-0000-ND-CP.md"
     assert out_md.exists()
 
     md_text = out_md.read_text(encoding="utf-8")
-    # Spot check SPEC compliance
+    # Spot check SPEC compliance including fixture: true isolation
+    assert "so_hieu: TEST/0000/NĐ-CP" in md_text
+    assert "fixture: true" in md_text
     assert "## Căn cứ ban hành" in md_text
     assert "## Chương I. QUY ĐỊNH CHUNG" in md_text
     assert "## Chương II – Mục 1. Quy hoạch mạng lưới đường sắt" in md_text
-    assert "### Điều 3a. Sửa đổi, bổ sung một số quy định liên quan [67/2026/NĐ-CP]" in md_text
+    assert "### Điều 3a. Sửa đổi, bổ sung một số quy định liên quan [TEST/0000/NĐ-CP]" in md_text
     # Điều 4 is > 1200 tokens so it must split into #### Khoản 1 & #### Khoản 2
-    assert "#### Khoản 1 – Điều 4 [67/2026/NĐ-CP]" in md_text
-    assert "#### Khoản 2 – Điều 4 [67/2026/NĐ-CP]" in md_text
+    assert "#### Khoản 1 – Điều 4 [TEST/0000/NĐ-CP]" in md_text
+    assert "#### Khoản 2 – Điều 4 [TEST/0000/NĐ-CP]" in md_text
     # Footnote at end of Điều 1
     assert "Chú thích: [1] Được áp dụng đồng bộ" in md_text
     # Appendix after signature preserved
     assert "## PHỤ LỤC I. DANH MỤC TUYẾN ĐƯỜNG SẮT QUỐC GIA" in md_text
-    assert "### Phụ lục I [67/2026/NĐ-CP]" in md_text
+    assert "### Phụ lục I [TEST/0000/NĐ-CP]" in md_text
     assert "TM. CHÍNH PHỦ" not in md_text
 
     # 2. legalmd validate
@@ -233,7 +235,7 @@ def test_cli_end_to_end_convert_validate_review(tmp_path: Path) -> None:
         ]
     )
     assert rc_val == 0
-    json_report_path = report_dir / "67-2026-ND-CP.json"
+    json_report_path = report_dir / "TEST-0000-ND-CP.json"
     assert json_report_path.exists()
     rep = json.loads(json_report_path.read_text(encoding="utf-8"))
     assert rep["status"] == "PASS", rep
@@ -248,7 +250,7 @@ def test_cli_end_to_end_convert_validate_review(tmp_path: Path) -> None:
     rc_rev = cli_main(
         [
             "review",
-            "67/2026/NĐ-CP",
+            "TEST/0000/NĐ-CP",
             "--normalized-dir",
             str(norm_dir),
             "--raw-dir",
@@ -262,11 +264,172 @@ def test_cli_end_to_end_convert_validate_review(tmp_path: Path) -> None:
         ]
     )
     assert rc_rev == 0
-    review_html_path = report_dir / "67-2026-ND-CP.review.html"
+    review_html_path = report_dir / "TEST-0000-ND-CP.review.html"
     assert review_html_path.exists()
     review_html = review_html_path.read_text(encoding="utf-8")
-    assert "67/2026/NĐ-CP" in review_html
+    assert "TEST/0000/NĐ-CP" in review_html
     assert "Điều 3a" in review_html
     assert "Bảng #1" in review_html
     assert "Bảng #2" in review_html
     assert "Bảng #3" in review_html
+
+
+def test_khoan_numbers_preserved_auto_manual_quote_and_h4(tmp_path: Path) -> None:
+    """Step B regression: auto-numbered & manual Khoản keep literal '1. ', '2. ' including in blockquote and under ####."""
+    from docx import Document
+    from conftest import W_NS, add_para, inject_numbering_xml
+
+    docx_path = tmp_path / "TEST-0000-ND-CP.docx"
+    doc = Document()
+
+    # Điều 1: auto-numbered Khoản 1, 2
+    add_para(doc, "Điều 1. Khoản đánh số tự động", bold=True)
+    add_para(doc, "Khoản thứ nhất auto-numbering.", num_id=1, ilvl=0)
+    add_para(doc, "Khoản thứ hai auto-numbering.", num_id=1, ilvl=0)
+
+    # Điều 2: manual Khoản + quote_mode with BOTH manual and auto-numbered Khoản inside blockquote
+    add_para(doc, "Điều 2. Khoản gõ tay và quote_mode", bold=True)
+    add_para(doc, "1. Sửa đổi Điều 9 như sau:")
+    add_para(doc, "“Điều 9. Trích dẫn sửa đổi")
+    add_para(doc, "Khoản một trong trích dẫn (auto-numbering).", num_id=2, ilvl=0)
+    add_para(doc, "Khoản hai trong trích dẫn (auto-numbering).”", num_id=2, ilvl=0)
+    add_para(doc, "2. Khoản hai gõ tay ngoài trích dẫn.")
+
+    # Điều 3: long Article split into #### Khoản 1 & #### Khoản 2 (must still keep literal '1. ', '2. '!)
+    add_para(doc, "Điều 3. Điều dài tách theo Khoản", bold=True)
+    add_para(doc, "1. " + ("Nội dung dài khoản một cần tách thành tiểu mục riêng biệt. " * 10))
+    add_para(doc, "2. " + ("Nội dung dài khoản hai cần tách thành tiểu mục riêng biệt. " * 10))
+    doc.save(str(docx_path))
+
+    numbering_xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="{W_NS}">
+  <w:abstractNum w:abstractNumId="0">
+    <w:lvl w:ilvl="0">
+      <w:start w:val="1"/>
+      <w:numFmt w:val="decimal"/>
+      <w:lvlText w:val="%1."/>
+    </w:lvl>
+  </w:abstractNum>
+  <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+  <w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>
+</w:numbering>"""
+    inject_numbering_xml(docx_path, numbering_xml)
+
+    meta_path = tmp_path / "documents.yaml"
+    meta_path.write_text(
+        yaml.safe_dump({"documents": [default_metadata()]}, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    assert cli_main(
+        ["convert", str(docx_path), "--meta", str(meta_path), "--out", str(out_dir), "--max-tokens", "250"]
+    ) == 0
+
+    md_file = out_dir / "TEST-0000-ND-CP.md"
+    md_text = md_file.read_text(encoding="utf-8")
+
+    # Verify literal "1. ", "2. " in auto-numbered Điều 1
+    assert "\n1. Khoản thứ nhất auto-numbering." in md_text
+    assert "\n2. Khoản thứ hai auto-numbering." in md_text
+    # Verify literal "> 1. ", "> 2. " inside blockquote (quote_mode)
+    assert "\n> 1. Khoản một trong trích dẫn (auto-numbering)." in md_text
+    assert "\n> 2. Khoản hai trong trích dẫn (auto-numbering).”" in md_text
+    # Verify literal "1. ", "2. " under #### headings in split Điều 3
+    assert "#### Khoản 1 – Điều 3 [TEST/0000/NĐ-CP]" in md_text
+    assert "#### Khoản 2 – Điều 3 [TEST/0000/NĐ-CP]" in md_text
+    assert "\n1. Nội dung dài khoản một" in md_text
+    assert "\n2. Nội dung dài khoản hai" in md_text
+
+    # Validate passes including khoan_numbers_preserved
+    rep = validate_markdown(md_file, docx_path=docx_path, max_tokens=250)
+    assert rep.status == "PASS", rep.to_dict()
+    khoan_chk = next(c for c in rep.checks if c.name == "khoan_numbers_preserved")
+    assert khoan_chk.level == "PASS"
+    assert khoan_chk.details["total_direct_khoan"] == 6
+    assert khoan_chk.details["total_quoted_khoan"] == 2
+
+    # Tamper: strip "2. " from Điều 1 -> khoan_numbers_preserved MUST FAIL
+    tampered = md_text.replace("\n2. Khoản thứ hai auto-numbering.", "\nKhoản thứ hai auto-numbering.")
+    md_file.write_text(tampered, encoding="utf-8")
+    rep_fail = validate_markdown(md_file, docx_path=docx_path, max_tokens=250)
+    assert rep_fail.status == "FAIL"
+    assert any(f["name"] == "khoan_numbers_preserved" for f in rep_fail.failures)
+
+
+def test_allowed_article_gaps_and_repealed_article(tmp_path: Path) -> None:
+    """Step D: allowed_article_gaps allows declared gaps (reported explicitly), rejects undeclared gaps, keeps Điều N. (được bãi bỏ)."""
+    from docx import Document
+    from conftest import add_para
+
+    docx_path = tmp_path / "TEST-0000-ND-CP.docx"
+    doc = Document()
+    add_para(doc, "Điều 1. Quy định chung", bold=True)
+    add_para(doc, "Nội dung điều 1.")
+    add_para(doc, "Điều 2. (được bãi bỏ)", bold=True)
+    # Deliberate gap: Điều 3 is missing, jumps from Điều 2 to Điều 4
+    add_para(doc, "Điều 4. Tổ chức thực hiện", bold=True)
+    add_para(doc, "Nội dung điều 4.")
+    doc.save(str(docx_path))
+
+    # 1. Without allowed_article_gaps -> article_sequence MUST FAIL
+    meta_no_gap = tmp_path / "meta_no_gap.yaml"
+    meta_no_gap.write_text(
+        yaml.safe_dump({"documents": [default_metadata()]}, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    assert cli_main(["convert", str(docx_path), "--meta", str(meta_no_gap), "--out", str(out_dir)]) == 0
+    md_file = out_dir / "TEST-0000-ND-CP.md"
+    md_text = md_file.read_text(encoding="utf-8")
+
+    # Điều 2. (được bãi bỏ) MUST be kept as valid H3
+    assert "### Điều 2. (được bãi bỏ) [TEST/0000/NĐ-CP]" in md_text
+
+    rep_fail = validate_markdown(md_file, docx_path=docx_path)
+    assert rep_fail.status == "FAIL"
+    assert any(f["name"] == "article_sequence" for f in rep_fail.failures)
+
+    # 2. With allowed_article_gaps: ["3"] -> PASS and report explicitly lists skipped ["3"]
+    meta_with_gap = tmp_path / "meta_with_gap.yaml"
+    meta_with_gap.write_text(
+        yaml.safe_dump(
+            {"documents": [default_metadata(allowed_article_gaps=["3"])]},
+            allow_unicode=True,
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    report_dir = tmp_path / "reports"
+    rc_val = cli_main(
+        [
+            "validate",
+            str(out_dir),
+            "--raw-dir",
+            str(tmp_path),
+            "--report-dir",
+            str(report_dir),
+            "--meta",
+            str(meta_with_gap),
+        ]
+    )
+    assert rc_val == 0
+    rep_json = json.loads((report_dir / "TEST-0000-ND-CP.json").read_text(encoding="utf-8"))
+    assert rep_json["status"] == "PASS", rep_json
+    assert rep_json["metrics"]["allowed_article_gaps_applied"][0]["skipped_articles"] == ["3"]
+    art_chk = next(c for c in rep_json["checks"] if c["name"] == "article_sequence")
+    assert art_chk["details"]["allowed_gaps_applied"][0]["skipped_articles"] == ["3"]
+    assert "3" in art_chk["message"]
+
+    # 3. Extra unallowed gap (jump to Điều 6, missing 5) -> MUST still FAIL even when "3" is allowed
+    md_extra_gap = (
+        md_text
+        + "\n### Điều 6. Nhảy chưa cho phép [TEST/0000/NĐ-CP]\n"
+        + "Ngữ cảnh: Nghị định TEST/0000/NĐ-CP – Điều 6\n\nNội dung.\n"
+    )
+    md_file.write_text(md_extra_gap, encoding="utf-8")
+    rep_fail2 = validate_markdown(md_file, allowed_article_gaps=["3"])
+    assert rep_fail2.status == "FAIL"
+    art_fail = next(f for f in rep_fail2.failures if f["name"] == "article_sequence")
+    assert art_fail["details"]["allowed_gaps_applied"][0]["skipped_articles"] == ["3"]
+    assert art_fail["details"]["errors"][0]["unallowed_missing"] == ["5"]
+

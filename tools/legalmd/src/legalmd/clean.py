@@ -83,7 +83,7 @@ RE_PROTECTED_REPEAT = re.compile(
 def so_hieu_to_slug(so_hieu: str) -> str:
     """Convert legal document number to ASCII filename slug.
 
-    Example: '67/2026/NĐ-CP' -> '67-2026-ND-CP'
+    Example: 'TEST/0000/NĐ-CP' -> 'TEST-0000-ND-CP'
     """
     text = normalize_unicode(so_hieu).translate(_VIET_BASE_MAP)
     # Decompose accents and strip combining marks

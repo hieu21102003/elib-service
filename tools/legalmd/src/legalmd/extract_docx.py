@@ -1,4 +1,4 @@
-"""OOXML .docx extraction with body-order traversal, numbering.xml resolution, and footnotes."""
+"""OOXML .docx extraction with body-order traversal, numbering.xml resolution, footnotes, and real-docx durability."""
 
 from __future__ import annotations
 
@@ -11,7 +11,23 @@ from docx import Document
 from lxml import etree
 
 from legalmd.clean import normalize_unicode
-from legalmd.tables import ParsedTable, W, parse_ooxml_table
+from legalmd.tables import (
+    MC,
+    ParsedTable,
+    W,
+    _scan_textboxes,
+    parse_ooxml_table,
+)
+
+# Regex detecting whether a soft-break (<w:br/>) continuation line begins a new Clause/Point/Bullet/Heading
+RE_SOFT_BREAK_NEW_BLOCK = re.compile(
+    r"^(?:\d+[a-zđ]?\.\s+|[a-zđ]\)\s+|[-–—•▪◦●+]\s+|"
+    r"Điều\s+\d+[a-zđ]?(?:\.|:|\s|$)|"
+    r"Chương\s+(?:[IVXLCDM]+|\d+)\b|"
+    r"Mục\s+(?:[IVXLCDM]+|\d+)\b|"
+    r"PHỤ\s+LỤC\b)",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -118,7 +134,7 @@ def _format_counter(value: int, num_fmt: str) -> str | None:
         return _to_roman(value, upper=False)
     if fmt == "upperRoman":
         return _to_roman(value, upper=True)
-    if fmt in ("bullet",):
+    if fmt == "bullet":
         return "-"
     if fmt in ("none", "nothing"):
         return ""
@@ -135,7 +151,7 @@ class _LevelSpec:
 
 
 class NumberingResolver:
-    """Resolves Word OOXML auto-numbering from word/numbering.xml and word/styles.xml."""
+    """Resolves Word OOXML auto-numbering and style properties from numbering.xml & styles.xml."""
 
     def __init__(self, doc: Document) -> None:
         self._abstract_nums: dict[int, dict[int, _LevelSpec]] = {}
@@ -143,10 +159,9 @@ class NumberingResolver:
         self._style_numpr: dict[str, tuple[int | None, int | None]] = {}
         self._style_based_on: dict[str, str] = {}
         self._style_bold: dict[str, bool] = {}
+        self._style_vanish: dict[str, bool] = {}
         self._style_names: dict[str, str] = {}
-        # Counter state: num_id -> {ilvl: current_value}
         self._counters: dict[int, dict[int, int]] = {}
-        # Track whether startOverride has already been consumed for (num_id, ilvl)
         self._start_override_used: set[tuple[int, int]] = set()
 
         self._parse_styles(doc)
@@ -179,6 +194,10 @@ class NumberingResolver:
                 if b_el is not None:
                     val = b_el.get(f"{W}val")
                     self._style_bold[style_id] = val not in ("0", "false", "False")
+                v_el = rpr.find(f"{W}vanish")
+                if v_el is not None:
+                    val = v_el.get(f"{W}val")
+                    self._style_vanish[style_id] = val not in ("0", "false", "False")
 
             ppr = style.find(f"{W}pPr")
             if ppr is not None:
@@ -258,6 +277,16 @@ class NumberingResolver:
             cur = self._style_based_on.get(cur)
         return False
 
+    def is_style_vanish(self, style_id: str | None) -> bool:
+        seen: set[str] = set()
+        cur = style_id
+        while cur and cur not in seen:
+            seen.add(cur)
+            if cur in self._style_vanish:
+                return self._style_vanish[cur]
+            cur = self._style_based_on.get(cur)
+        return False
+
     def get_paragraph_numpr(self, p_el: Any, style_id: str | None) -> tuple[int | None, int | None]:
         """Extract effective (numId, ilvl) from paragraph pPr or inherited style chain."""
         num_id: int | None = None
@@ -274,7 +303,6 @@ class NumberingResolver:
                 if ilvl_el is not None and ilvl_el.get(f"{W}val") is not None:
                     ilvl = int(ilvl_el.get(f"{W}val"))
 
-        # Inherit missing values from style chain
         if num_id is None and style_id:
             seen: set[str] = set()
             cur: str | None = style_id
@@ -332,7 +360,6 @@ class NumberingResolver:
         if spec.num_fmt in ("none", "nothing"):
             return "", None
 
-        # Verify numFmt is supported before mutating state
         if _format_counter(1, spec.num_fmt) is None:
             return None, ConversionWarning(
                 code="unresolved_numbering",
@@ -343,7 +370,6 @@ class NumberingResolver:
 
         counters = self._counters.setdefault(num_id, {})
 
-        # Increment or initialize current level
         if lvl_idx not in counters:
             if start_override is not None and (num_id, lvl_idx) not in self._start_override_used:
                 counters[lvl_idx] = start_override
@@ -353,19 +379,16 @@ class NumberingResolver:
         else:
             counters[lvl_idx] += 1
 
-        # Reset deeper levels (> lvl_idx) unless lvlRestart == 0
         for deeper in list(counters.keys()):
             if deeper > lvl_idx:
                 deeper_spec, _ = self._get_effective_level(num_id, deeper)
                 if deeper_spec is not None and deeper_spec.lvl_restart == 0:
                     continue
                 if deeper_spec is not None and deeper_spec.lvl_restart is not None:
-                    # lvlRestart is 1-based level index; restart only if lvl_idx + 1 <= lvl_restart
                     if (lvl_idx + 1) > deeper_spec.lvl_restart:
                         continue
                 del counters[deeper]
 
-        # Substitute %1, %2, ... placeholders in lvlText
         rendered = spec.lvl_text
         for match in re.finditer(r"%(\d+)", spec.lvl_text):
             ref_level = int(match.group(1)) - 1
@@ -418,6 +441,8 @@ def _load_notes_map(doc: Document, suffix: str, item_tag: str) -> dict[str, str]
                             txt_parts.append(node.text)
                         elif node.tag == f"{W}tab":
                             txt_parts.append(" ")
+                        elif node.tag == f"{W}noBreakHyphen":
+                            txt_parts.append("-")
                         elif node.tag in (f"{W}br", f"{W}cr"):
                             txt_parts.append("\n")
                     ptxt = normalize_unicode("".join(txt_parts))
@@ -449,14 +474,27 @@ def _run_is_italic(r_el: Any) -> bool:
     return False
 
 
+def _run_is_vanished(r_el: Any, style_vanish: bool) -> bool:
+    rpr = r_el.find(f"{W}rPr")
+    if rpr is not None:
+        v_el = rpr.find(f"{W}vanish")
+        if v_el is not None:
+            val = v_el.get(f"{W}val")
+            return val not in ("0", "false", "False")
+    return style_vanish
+
+
 def _extract_paragraph_runs(
     p_el: Any,
     style_bold: bool,
+    style_vanish: bool,
     footnotes_map: dict[str, str],
     endnotes_map: dict[str, str],
     fn_counter: list[int],
+    diagnostics: dict[str, Any],
+    location: str,
 ) -> tuple[str, bool, bool, str, bool, list[FootnoteRef]]:
-    """Extract paragraph text, bold/italic metadata, leading bold prefix, and footnote refs."""
+    """Extract paragraph text, formatting metadata, footnote refs, and OOXML diagnostics."""
     parts: list[str] = []
     fn_refs: list[FootnoteRef] = []
     seen_non_ws = False
@@ -465,14 +503,54 @@ def _extract_paragraph_runs(
     leading_bold = False
     still_in_leading_bold = True
     bold_prefix_parts: list[str] = []
+    field_stack: list[str] = []
+
+    # Check paragraph-level tracked change markers on pPr/rPr
+    ppr = p_el.find(f"{W}pPr")
+    if ppr is not None:
+        ppr_rpr = ppr.find(f"{W}rPr")
+        if ppr_rpr is not None:
+            for tc_tag in (f"{W}ins", f"{W}del"):
+                if ppr_rpr.find(tc_tag) is not None:
+                    diagnostics.setdefault("tracked_changes", []).append(
+                        {"kind": f"pPr.{tc_tag.split('}')[-1]}", "location": location}
+                    )
+
+    def in_field_instr() -> bool:
+        return any(state != "result" for state in field_stack)
 
     def walk_runs(container: Any) -> None:
         nonlocal seen_non_ws, all_bold, all_italic, leading_bold, still_in_leading_bold
         for child in container:
             tag = child.tag
-            if tag == f"{W}del":
+            # Skip deleted and moved-from tracked changes (record diagnostic)
+            if tag in (f"{W}del", f"{W}moveFrom"):
+                diagnostics.setdefault("tracked_changes", []).append(
+                    {"kind": tag.split("}")[-1], "location": location}
+                )
                 continue
-            if tag in (f"{W}hyperlink", f"{W}ins", f"{W}smartTag"):
+            # Take inserted and moved-to tracked changes (record diagnostic)
+            if tag in (f"{W}ins", f"{W}moveTo"):
+                diagnostics.setdefault("tracked_changes", []).append(
+                    {"kind": tag.split("}")[-1], "location": location}
+                )
+                walk_runs(child)
+                continue
+            # Ignore comments, bookmarks, move range markers, pPr
+            if tag in (
+                f"{W}pPr",
+                f"{W}commentRangeStart",
+                f"{W}commentRangeEnd",
+                f"{W}bookmarkStart",
+                f"{W}bookmarkEnd",
+                f"{W}moveFromRangeStart",
+                f"{W}moveFromRangeEnd",
+                f"{W}moveToRangeStart",
+                f"{W}moveToRangeEnd",
+            ):
+                continue
+            # Transparent inline containers
+            if tag in (f"{W}hyperlink", f"{W}fldSimple", f"{W}smartTag", f"{W}customXml"):
                 walk_runs(child)
                 continue
             if tag == f"{W}sdt":
@@ -480,18 +558,49 @@ def _extract_paragraph_runs(
                 if sdt_content is not None:
                     walk_runs(sdt_content)
                 continue
+            if tag in (f"{MC}AlternateContent", f"{W}drawing", f"{W}pict"):
+                _scan_textboxes(child, location, diagnostics)
+                continue
             if tag != f"{W}r":
                 continue
 
             r_bold = _run_is_bold(child, style_bold)
             r_italic = _run_is_italic(child)
+            r_vanished = _run_is_vanished(child, style_vanish)
             r_text_parts: list[str] = []
+
             for sub in child:
                 stag = sub.tag
+                # Field state machine always runs regardless of vanish
+                if stag == f"{W}fldChar":
+                    ftype = sub.get(f"{W}fldCharType")
+                    if ftype == "begin":
+                        field_stack.append("instr")
+                    elif ftype == "separate" and field_stack:
+                        field_stack[-1] = "result"
+                    elif ftype == "end" and field_stack:
+                        field_stack.pop()
+                    continue
+                if stag in (f"{W}instrText", f"{W}delInstrText", f"{W}commentReference", f"{W}softHyphen"):
+                    continue
+                if stag == f"{W}delText":
+                    diagnostics.setdefault("tracked_changes", []).append(
+                        {"kind": "delText", "location": location}
+                    )
+                    continue
+                if stag in (f"{W}drawing", f"{W}pict", f"{MC}AlternateContent"):
+                    _scan_textboxes(sub, location, diagnostics)
+                    continue
+
+                if r_vanished or in_field_instr():
+                    continue
+
                 if stag == f"{W}t" and sub.text:
                     r_text_parts.append(sub.text)
                 elif stag == f"{W}tab":
                     r_text_parts.append(" ")
+                elif stag == f"{W}noBreakHyphen":
+                    r_text_parts.append("-")
                 elif stag in (f"{W}br", f"{W}cr"):
                     r_text_parts.append("\n")
                 elif stag == f"{W}footnoteReference":
@@ -538,6 +647,25 @@ def _extract_paragraph_runs(
         all_italic = False
     bold_prefix = normalize_unicode("".join(bold_prefix_parts))
     return raw_text, all_bold, leading_bold, bold_prefix, all_italic, fn_refs
+
+
+def _split_soft_break_segments(raw_text: str) -> list[str]:
+    """Split a paragraph on soft breaks (<w:br/>) whenever a subsequent line starts a Clause/Point/Bullet/Heading."""
+    if "\n" not in raw_text:
+        return [raw_text] if raw_text else []
+
+    raw_lines = [ln.strip() for ln in raw_text.split("\n")]
+    raw_lines = [ln for ln in raw_lines if ln]
+    if not raw_lines:
+        return []
+
+    segments: list[str] = [raw_lines[0]]
+    for ln in raw_lines[1:]:
+        if RE_SOFT_BREAK_NEW_BLOCK.match(ln):
+            segments.append(ln)
+        else:
+            segments[-1] = normalize_unicode(f"{segments[-1]} {ln}")
+    return segments
 
 
 def _get_alignment(p_el: Any) -> str | None:
@@ -594,7 +722,7 @@ def _collect_header_footer_texts(doc: Document) -> set[str]:
 def _detect_so_hieu_from_blocks(blocks: list[ParagraphBlock | TableBlock]) -> str | None:
     """Scan initial blocks for 'Số: XX/YYYY/...' pattern to assist metadata lookup."""
     pat = re.compile(
-        r"(?:Số|Luật\s+số|Nghị\s+định\s+số|Thông\s+tư\s+số|Quyết\s+định\s+số)\s*[:\s]\s*([0-9]+/[0-9]{4}/[A-ZĐ0-9\-]+)",
+        r"(?:Số|Luật\s+số|Nghị\s+định\s+số|Thông\s+tư\s+số|Quyết\s+định\s+số)\s*[:\s]\s*([A-Z0-9]+/[0-9]{4}/[A-ZĐ0-9\-]+)",
         re.IGNORECASE,
     )
     for blk in blocks[:15]:
@@ -605,15 +733,25 @@ def _detect_so_hieu_from_blocks(blocks: list[ParagraphBlock | TableBlock]) -> st
     return None
 
 
-def _iter_body_elements(body: Any):
-    """Yield w:p and w:tbl elements in exact document order, unwrapping w:sdt wrappers."""
+def _iter_body_elements(body: Any, diagnostics: dict[str, Any]):
+    """Yield w:p and w:tbl elements in exact document order, unwrapping nested w:sdt / w:ins / w:moveTo."""
     for child in body:
         if child.tag in (f"{W}p", f"{W}tbl"):
             yield child
         elif child.tag == f"{W}sdt":
             sdt_content = child.find(f"{W}sdtContent")
             if sdt_content is not None:
-                yield from _iter_body_elements(sdt_content)
+                yield from _iter_body_elements(sdt_content, diagnostics)
+        elif child.tag in (f"{W}ins", f"{W}moveTo"):
+            diagnostics.setdefault("tracked_changes", []).append(
+                {"kind": f"body.{child.tag.split('}')[-1]}", "location": "body"}
+            )
+            yield from _iter_body_elements(child, diagnostics)
+        elif child.tag in (f"{W}del", f"{W}moveFrom"):
+            diagnostics.setdefault("tracked_changes", []).append(
+                {"kind": f"body.{child.tag.split('}')[-1]}", "location": "body"}
+            )
+            continue
 
 
 def extract_docx(path: str | Path, max_gfm_cols: int = 12) -> ExtractedDoc:
@@ -627,62 +765,110 @@ def extract_docx(path: str | Path, max_gfm_cols: int = 12) -> ExtractedDoc:
 
     blocks: list[ParagraphBlock | TableBlock] = []
     warnings: list[ConversionWarning] = []
+    diagnostics: dict[str, Any] = {"tracked_changes": [], "textboxes": []}
     fn_counter = [0]
     block_idx = 0
     table_idx = 0
     boilerplate_tables = 0
     content_tables = 0
 
-    for elem in _iter_body_elements(doc.element.body):
+    for elem in _iter_body_elements(doc.element.body, diagnostics):
         if elem.tag == f"{W}p":
             style_id = _get_style_id(elem)
             style_name = resolver.get_style_name(style_id)
             style_bold = resolver.is_style_bold(style_id)
+            style_vanish = resolver.is_style_vanish(style_id)
             alignment = _get_alignment(elem)
+            loc = f"paragraph[{block_idx}]"
             raw_text, is_bold, leading_bold, bold_prefix, is_italic, fn_refs = (
                 _extract_paragraph_runs(
-                    elem, style_bold, footnotes_map, endnotes_map, fn_counter
+                    elem,
+                    style_bold,
+                    style_vanish,
+                    footnotes_map,
+                    endnotes_map,
+                    fn_counter,
+                    diagnostics,
+                    loc,
                 )
             )
 
             num_id, ilvl = resolver.get_paragraph_numpr(elem, style_id)
-            num_prefix: str | None = None
-            if raw_text:
-                prefix, warn = resolver.resolve(num_id, ilvl, block_idx, raw_text)
-                if warn is not None:
-                    warnings.append(warn)
-                if prefix:
-                    num_prefix = prefix
-                    # Avoid duplicating prefix if raw_text already starts with exact prefix
-                    if raw_text.startswith(prefix + " ") or raw_text == prefix:
-                        full_text = raw_text
-                    else:
-                        full_text = f"{prefix} {raw_text}"
-                else:
-                    full_text = raw_text
-            else:
-                full_text = ""
-
             is_fn_style = "footnote" in style_name.lower() or "endnote" in style_name.lower()
-            blocks.append(
-                ParagraphBlock(
-                    index=block_idx,
-                    text=full_text,
-                    raw_text=raw_text,
-                    style_name=style_name,
-                    is_bold=is_bold,
-                    leading_bold=leading_bold,
-                    bold_prefix_text=bold_prefix,
-                    is_italic=is_italic,
-                    alignment=alignment,
-                    num_prefix=num_prefix,
-                    num_id=num_id,
-                    ilvl=ilvl,
-                    footnotes=fn_refs,
-                    is_footnote_style=is_fn_style,
+
+            segments = _split_soft_break_segments(raw_text)
+            if not segments:
+                blocks.append(
+                    ParagraphBlock(
+                        index=block_idx,
+                        text="",
+                        raw_text="",
+                        style_name=style_name,
+                        is_bold=is_bold,
+                        leading_bold=leading_bold,
+                        bold_prefix_text=bold_prefix,
+                        is_italic=is_italic,
+                        alignment=alignment,
+                        num_prefix=None,
+                        num_id=num_id,
+                        ilvl=ilvl,
+                        footnotes=fn_refs,
+                        is_footnote_style=is_fn_style,
+                    )
                 )
-            )
-            block_idx += 1
+                block_idx += 1
+                continue
+
+            for seg_i, seg_raw in enumerate(segments):
+                seg_num_prefix: str | None = None
+                seg_num_id = num_id if seg_i == 0 else None
+                seg_ilvl = ilvl if seg_i == 0 else None
+
+                if seg_i == 0:
+                    prefix, warn = resolver.resolve(num_id, ilvl, block_idx, seg_raw)
+                    if warn is not None:
+                        warnings.append(warn)
+                    if prefix:
+                        seg_num_prefix = prefix
+                        if seg_raw.startswith(prefix + " ") or seg_raw == prefix:
+                            full_text = seg_raw
+                        else:
+                            full_text = f"{prefix} {seg_raw}"
+                    else:
+                        full_text = seg_raw
+                else:
+                    full_text = seg_raw
+
+                # Attach footnote refs to the segment containing their label (fallback to first)
+                if len(segments) == 1:
+                    seg_fns = fn_refs
+                else:
+                    seg_fns = [fn for fn in fn_refs if fn.label in seg_raw]
+                    if seg_i == 0:
+                        unassigned = [
+                            fn for fn in fn_refs if not any(fn.label in s for s in segments)
+                        ]
+                        seg_fns = seg_fns + unassigned
+
+                blocks.append(
+                    ParagraphBlock(
+                        index=block_idx,
+                        text=full_text,
+                        raw_text=seg_raw,
+                        style_name=style_name,
+                        is_bold=is_bold if seg_i == 0 else is_bold,
+                        leading_bold=leading_bold if seg_i == 0 else is_bold,
+                        bold_prefix_text=bold_prefix if seg_i == 0 else (seg_raw if is_bold else ""),
+                        is_italic=is_italic,
+                        alignment=alignment,
+                        num_prefix=seg_num_prefix,
+                        num_id=seg_num_id,
+                        ilvl=seg_ilvl,
+                        footnotes=seg_fns,
+                        is_footnote_style=is_fn_style,
+                    )
+                )
+                block_idx += 1
 
         elif elem.tag == f"{W}tbl":
             parsed_tbl = parse_ooxml_table(
@@ -691,6 +877,7 @@ def extract_docx(path: str | Path, max_gfm_cols: int = 12) -> ExtractedDoc:
                 footnotes_map=footnotes_map,
                 max_gfm_cols=max_gfm_cols,
                 check_boilerplate=True,
+                diagnostics=diagnostics,
             )
             if parsed_tbl.is_boilerplate:
                 boilerplate_tables += 1
@@ -699,6 +886,34 @@ def extract_docx(path: str | Path, max_gfm_cols: int = 12) -> ExtractedDoc:
             blocks.append(TableBlock(index=block_idx, table=parsed_tbl))
             table_idx += 1
             block_idx += 1
+
+    # Emit consolidated warning if document contains tracked changes
+    tc_events = diagnostics.get("tracked_changes", [])
+    if tc_events:
+        kinds = sorted({e["kind"] for e in tc_events})
+        locs = sorted({e["location"] for e in tc_events})
+        warnings.append(
+            ConversionWarning(
+                code="tracked_changes_detected",
+                message=(
+                    f"Document contains {len(tc_events)} tracked-change element(s) "
+                    f"({', '.join(kinds)}); accepted w:ins/w:moveTo and dropped w:del/w:moveFrom"
+                ),
+                location=", ".join(locs[:5]) + (" ..." if len(locs) > 5 else ""),
+                snippet="",
+            )
+        )
+
+    # Emit one warning per detected textbox so content is never silently lost
+    for tb in diagnostics.get("textboxes", []):
+        warnings.append(
+            ConversionWarning(
+                code="textbox_content",
+                message="Textbox (w:txbxContent) detected; review manually to ensure no content is lost",
+                location=tb["location"],
+                snippet=tb["snippet"],
+            )
+        )
 
     detected_so_hieu = _detect_so_hieu_from_blocks(blocks)
 
