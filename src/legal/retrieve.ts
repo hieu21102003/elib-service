@@ -12,11 +12,13 @@ import { VIETNAMESE_STOPWORDS, VIETNAMESE_STOPWORDS_ACCENTED } from './stopwords
 
 export const DEFAULT_LEGAL_FTS_MAX_DF = 0.6;
 export const DEFAULT_LEGAL_FTS_DF_TTL_MS = 300_000;
+export const DEFAULT_LEGAL_FTS_RANK_NORM = 0;
 export const DEFAULT_LEGAL_RRF_K = 60;
 export const DEFAULT_LEGAL_TOP_K = 8;
 export const DEFAULT_LEGAL_CONTEXT_MAX_CHUNKS = 6;
 export const DEFAULT_LEGAL_CONTEXT_MAX_TOKENS = 4000;
-export const DEFAULT_LEGAL_MIN_COSINE = 0.6;
+export const DEFAULT_LEGAL_MIN_COSINE = 0.63;
+export const DEFAULT_LEGAL_HIGH_COSINE = 0.7;
 const CANDIDATE_LIMIT = 30;
 
 export interface RetrievedChunkScores {
@@ -58,11 +60,15 @@ export interface DirectRefResult {
   reason?: DirectMissReason;
 }
 
+export type RetrieveStatus = 'ok' | 'reference_not_found';
+export type RetrieveConfidence = 'high' | 'medium' | 'low';
+
 export interface RetrieveSignals {
   maxCosine: number;
   ftsHitTokens: number;
   ftsTokensUsed: string[];
-  confidence: 'high' | 'low';
+  status: RetrieveStatus;
+  confidence: RetrieveConfidence;
 }
 
 export interface DroppedHighDfToken {
@@ -77,6 +83,7 @@ export interface RetrieveExplain {
   droppedHighDf: DroppedHighDfToken[];
   keptLowestDfFallback: boolean;
   ftsQuery: string | null;
+  ftsRankNorm: number;
   totalChunksInScope: number;
   latencyMs: {
     total: number;
@@ -103,7 +110,9 @@ export interface RetrieveLegalOptions {
   rrfK?: number;
   maxDf?: number;
   dfTtlMs?: number;
+  ftsRankNorm?: number;
   minCosine?: number;
+  highCosine?: number;
   maxChunks?: number;
   maxContextTokens?: number;
   /** Ghi đè cờ đọc dev_only trong test; luôn bị ép về false nếu NODE_ENV === 'production'. */
@@ -169,6 +178,13 @@ function intFromEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): num
   if (!raw || !raw.trim()) return fallback;
   const n = Number.parseInt(raw.trim(), 10);
   return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function nonNegativeIntFromEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const raw = env[name];
+  if (!raw || !raw.trim()) return fallback;
+  const n = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
 function escapeRegExp(str: string): string {
@@ -471,11 +487,11 @@ function countMatchedFtsTokensInRows(ftsTokensUsed: string[], rows: RawChunkDbRo
  * 0. Lọc `dev_only` (từ chối trừ khi ELIB_ALLOW_DEV_ONLY=1 và NODE_ENV != production).
  * 1. Shortcut tham chiếu trực tiếp (Điều / Khoản / Điểm + kiểm chứng `validateClaim`/`cau_truc`).
  * 2. Tìm kiếm vector (cosine `<=>`, top 30).
- * 3. Tìm kiếm FTS tự tách từ + bỏ stopword + lọc DF cao (> LEGAL_FTS_MAX_DF) + OR `ts_rank_cd`, top 30.
+ * 3. Tìm kiếm FTS tự tách từ + bỏ stopword + lọc DF cao (> LEGAL_FTS_MAX_DF) + OR `ts_rank_cd(..., LEGAL_FTS_RANK_NORM)`, top 30.
  * 4. Gộp RRF (`k=60`), top `LEGAL_TOP_K` (8), đưa direct lên đầu (khử trùng).
  * 5. Mở rộng tiêu đề Điều cha cho chunk `khoan`/`diem`, đẩy `chu_thich_cap_chuong` xuống cuối,
  *    cắt tối đa `LEGAL_CONTEXT_MAX_CHUNKS` (6) và tổng `token_count <= LEGAL_CONTEXT_MAX_TOKENS` (4000).
- * 6. Tính `signals.confidence` (`'low'` khi `maxCosine < LEGAL_MIN_COSINE` VÀ `ftsHitTokens == 0`).
+ * 6. Tính `signals.status` (`'ok' | 'reference_not_found'`) và `signals.confidence` (`'low' | 'medium' | 'high'`).
  */
 export async function retrieveLegal(
   question: string,
@@ -489,7 +505,10 @@ export async function retrieveLegal(
   const rrfK = opts.rrfK ?? intFromEnv(env, 'LEGAL_RRF_K', DEFAULT_LEGAL_RRF_K);
   const maxDf = opts.maxDf ?? floatFromEnv(env, 'LEGAL_FTS_MAX_DF', DEFAULT_LEGAL_FTS_MAX_DF);
   const dfTtlMs = opts.dfTtlMs ?? intFromEnv(env, 'LEGAL_FTS_DF_TTL_MS', DEFAULT_LEGAL_FTS_DF_TTL_MS);
+  const ftsRankNorm =
+    opts.ftsRankNorm ?? nonNegativeIntFromEnv(env, 'LEGAL_FTS_RANK_NORM', DEFAULT_LEGAL_FTS_RANK_NORM);
   const minCosine = opts.minCosine ?? floatFromEnv(env, 'LEGAL_MIN_COSINE', DEFAULT_LEGAL_MIN_COSINE);
+  const highCosine = opts.highCosine ?? floatFromEnv(env, 'LEGAL_HIGH_COSINE', DEFAULT_LEGAL_HIGH_COSINE);
   const maxChunks = opts.maxChunks ?? intFromEnv(env, 'LEGAL_CONTEXT_MAX_CHUNKS', DEFAULT_LEGAL_CONTEXT_MAX_CHUNKS);
   const maxContextTokens =
     opts.maxContextTokens ?? intFromEnv(env, 'LEGAL_CONTEXT_MAX_TOKENS', DEFAULT_LEGAL_CONTEXT_MAX_TOKENS);
@@ -686,14 +705,14 @@ export async function retrieveLegal(
       `SELECT c.chunk_key, c.document_id, d.so_hieu, c.heading_path, c.level,
               c.dieu_so, c.dieu_ten, c.khoan_so, c.diem,
               c.content, c.embed_text, c.token_count, c.flags, c.cau_truc, c.position,
-              ts_rank_cd(c.tsv, to_tsquery('simple', $1))::float AS score
+              ts_rank_cd(c.tsv, to_tsquery('simple', $1), $3::int)::float AS score
          FROM legal_chunks c
          JOIN legal_documents d ON d.id = c.document_id
         WHERE ${devFilterSql}
           AND c.tsv @@ to_tsquery('simple', $1)
         ORDER BY score DESC, c.position ASC
         LIMIT $2`,
-      [ftsQuery, CANDIDATE_LIMIT]
+      [ftsQuery, CANDIDATE_LIMIT, ftsRankNorm]
     );
     ftsRows = ftsRes.rows;
   }
@@ -841,9 +860,24 @@ export async function retrieveLegal(
     tokenSum += chTok;
   }
 
-  // --- Bước 6: Tín hiệu độ tin cậy ---
-  const confidence: 'high' | 'low' =
-    maxCosine < minCosine && ftsHitTokens === 0 ? 'low' : 'high';
+  // --- Bước 6: Trạng thái tham chiếu & tín hiệu độ tin cậy (3 mức: low / medium / high) ---
+  let status: RetrieveStatus;
+  let confidence: RetrieveConfidence;
+  if (directResult.matched && !directResult.exists) {
+    status = 'reference_not_found';
+    confidence = 'low';
+  } else {
+    status = 'ok';
+    if (directResult.matched && directResult.exists) {
+      confidence = 'high';
+    } else if (maxCosine < minCosine) {
+      confidence = 'low';
+    } else if (maxCosine < highCosine) {
+      confidence = 'medium';
+    } else {
+      confidence = 'high';
+    }
+  }
 
   const result: RetrieveLegalResult = {
     chunks: selected,
@@ -852,6 +886,7 @@ export async function retrieveLegal(
       maxCosine,
       ftsHitTokens,
       ftsTokensUsed,
+      status,
       confidence,
     },
   };
@@ -863,6 +898,7 @@ export async function retrieveLegal(
       droppedHighDf,
       keptLowestDfFallback,
       ftsQuery,
+      ftsRankNorm,
       totalChunksInScope: dfStats.totalChunks,
       latencyMs: {
         total: Date.now() - tStart,

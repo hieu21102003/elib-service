@@ -12,6 +12,9 @@ import { ingestLegalMarkdownFile, type CauTrucMap } from '../src/legal/ingest.js
 import {
   buildOrTsQuery,
   clearDocumentFrequencyCache,
+  DEFAULT_LEGAL_FTS_RANK_NORM,
+  DEFAULT_LEGAL_HIGH_COSINE,
+  DEFAULT_LEGAL_MIN_COSINE,
   filterTokensByDocumentFrequency,
   normalizeUnaccent,
   parseDirectReference,
@@ -73,6 +76,7 @@ interface MockChunkRow {
 
 class MockRetrieveDb implements Queryable {
   public lastSqls: string[] = [];
+  public lastCalls: Array<{ sql: string; params: unknown[] }> = [];
   constructor(
     private readonly docs: LegalDocRefInfo[],
     private readonly chunks: MockChunkRow[],
@@ -85,6 +89,7 @@ class MockRetrieveDb implements Queryable {
   ): Promise<{ rows: T[]; rowCount: number | null }> {
     const sql = text.trim();
     this.lastSqls.push(sql);
+    this.lastCalls.push({ sql, params });
     const excludeDevOnly = /d\.dev_only\s*=\s*false/i.test(sql);
 
     const visibleDocIds = new Set(
@@ -186,8 +191,11 @@ class MockRetrieveDb implements Queryable {
 }
 
 describe('L2.3 Config & CLI defaults', () => {
-  it('mặc định LEGAL_EMBED_MAX_TOKENS đã đổi sang 2040', () => {
+  it('mặc định LEGAL_EMBED_MAX_TOKENS=2040, LEGAL_MIN_COSINE=0.63, LEGAL_HIGH_COSINE=0.70, LEGAL_FTS_RANK_NORM=0', () => {
     expect(DEFAULT_LEGAL_EMBED_MAX_TOKENS).toBe(2040);
+    expect(DEFAULT_LEGAL_MIN_COSINE).toBe(0.63);
+    expect(DEFAULT_LEGAL_HIGH_COSINE).toBe(0.7);
+    expect(DEFAULT_LEGAL_FTS_RANK_NORM).toBe(0);
   });
 
   it('parseLegalSearchArgs đọc câu hỏi và các cờ --json, --explain, --fake-embedder', () => {
@@ -640,7 +648,8 @@ describe('L2.3 retrieveLegal với Mock DB & DeterministicFakeEmbedder', () => {
     expect(resProd.direct.reason).toBe('dieu_khong_ton_tai');
   });
 
-  it('xử lý kết quả rỗng và tính signals.confidence=low khi maxCosine < minCosine && ftsHitTokens == 0', async () => {
+  it('signals.status và signals.confidence (3 mức low/medium/high + reference_not_found, bỏ điều kiện ftsHitTokens===0)', async () => {
+    // 1) Kết quả rỗng -> status='ok', confidence='low'
     const emptyDb = new MockRetrieveDb([], []);
     const resEmpty = await retrieveLegal('Công thức nấu phở bò', {
       pool: emptyDb,
@@ -652,36 +661,148 @@ describe('L2.3 retrieveLegal với Mock DB & DeterministicFakeEmbedder', () => {
     expect(resEmpty.direct).toEqual({ matched: false });
     expect(resEmpty.signals.maxCosine).toBe(0);
     expect(resEmpty.signals.ftsHitTokens).toBe(0);
+    expect(resEmpty.signals.status).toBe('ok');
     expect(resEmpty.signals.confidence).toBe('low');
 
-    // Có chunk nhưng vector thấp (< 0.6) và không trùng token FTS nào -> confidence = 'low'
+    // 2) maxCosine < LEGAL_MIN_COSINE (0.63) -> 'low' KỂ CẢ KHI ftsHitTokens > 0
     const lowSimChunks: MockChunkRow[] = [
-      { ...mockChunks[0], vectorScore: 0.42, ftsScore: undefined },
+      { ...mockChunks[0], vectorScore: 0.56, ftsScore: 1.2 },
     ];
     const lowDb = new MockRetrieveDb(SAMPLE_DOCS, lowSimChunks);
-    const resLow = await retrieveLegal('món phở xào me chua ngọt', {
+    const resLowWithFts = await retrieveLegal('quy hoạch mạng lưới', {
       pool: lowDb,
       embedder,
       allowDevOnly: true,
-      minCosine: 0.6,
       dfStatsOverride: { totalChunks: 10, docFreq: new Map() },
       env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
     });
-    expect(resLow.signals.maxCosine).toBeCloseTo(0.42, 4);
-    expect(resLow.signals.ftsHitTokens).toBe(0);
-    expect(resLow.signals.confidence).toBe('low');
+    expect(resLowWithFts.signals.maxCosine).toBeCloseTo(0.56, 4);
+    expect(resLowWithFts.signals.ftsHitTokens).toBeGreaterThan(0);
+    expect(resLowWithFts.signals.status).toBe('ok');
+    expect(resLowWithFts.signals.confidence).toBe('low');
 
-    // Nếu ftsHitTokens > 0 dù maxCosine < 0.6 -> confidence = 'high' theo đặc tả
-    const resFtsHit = await retrieveLegal('quy hoạch mạng lưới', {
-      pool: lowDb,
+    // 3) LEGAL_MIN_COSINE (0.63) <= maxCosine < LEGAL_HIGH_COSINE (0.70) -> status='ok', confidence='medium'
+    const medSimChunks: MockChunkRow[] = [
+      { ...mockChunks[0], vectorScore: 0.66, ftsScore: 0.5 },
+    ];
+    const medDb = new MockRetrieveDb(SAMPLE_DOCS, medSimChunks);
+    const resMed = await retrieveLegal('quy hoạch mạng lưới', {
+      pool: medDb,
       embedder,
       allowDevOnly: true,
-      minCosine: 0.6,
       dfStatsOverride: { totalChunks: 10, docFreq: new Map() },
       env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
     });
-    expect(resFtsHit.signals.ftsHitTokens).toBeGreaterThan(0);
-    expect(resFtsHit.signals.confidence).toBe('high');
+    expect(resMed.signals.status).toBe('ok');
+    expect(resMed.signals.confidence).toBe('medium');
+
+    // 4) maxCosine >= LEGAL_HIGH_COSINE (0.70) -> status='ok', confidence='high'
+    const highSimChunks: MockChunkRow[] = [
+      { ...mockChunks[0], vectorScore: 0.72, ftsScore: 0.5 },
+    ];
+    const highDb = new MockRetrieveDb(SAMPLE_DOCS, highSimChunks);
+    const resHigh = await retrieveLegal('quy hoạch mạng lưới', {
+      pool: highDb,
+      embedder,
+      allowDevOnly: true,
+      dfStatsOverride: { totalChunks: 10, docFreq: new Map() },
+      env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
+    });
+    expect(resHigh.signals.status).toBe('ok');
+    expect(resHigh.signals.confidence).toBe('high');
+
+    // 5) direct.matched && direct.exists -> status='ok', confidence='high' KỂ CẢ KHI cosine thấp (< 0.63)
+    const resDirectExistsLowVec = await retrieveLegal('Điều 19 Luật Đường sắt', {
+      pool: lowDb,
+      embedder,
+      allowDevOnly: true,
+      dfStatsOverride: { totalChunks: 10, docFreq: new Map() },
+      env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
+    });
+    expect(resDirectExistsLowVec.direct.exists).toBe(true);
+    expect(resDirectExistsLowVec.signals.maxCosine).toBeCloseTo(0.56, 4);
+    expect(resDirectExistsLowVec.signals.status).toBe('ok');
+    expect(resDirectExistsLowVec.signals.confidence).toBe('high');
+
+    // 6) direct.matched && !direct.exists (khoan/diem/dieu) -> status='reference_not_found', confidence='low' KỂ CẢ KHI cosine cao (> 0.70)
+    const highCosDb = new MockRetrieveDb(SAMPLE_DOCS, [
+      { ...mockChunks[0], vectorScore: 0.91, ftsScore: 2.0 },
+    ]);
+    const rKhoanNotFound = await retrieveLegal('Điều 19 khoản 7', {
+      pool: highCosDb,
+      embedder,
+      allowDevOnly: true,
+      env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
+    });
+    expect(rKhoanNotFound.direct).toMatchObject({ matched: true, exists: false, reason: 'khoan_khong_ton_tai' });
+    expect(rKhoanNotFound.signals.status).toBe('reference_not_found');
+    expect(rKhoanNotFound.signals.confidence).toBe('low');
+
+    const rDiemNotFound = await retrieveLegal('điểm z khoản 2 điều 19 luật đường sắt', {
+      pool: highCosDb,
+      embedder,
+      allowDevOnly: true,
+      env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
+    });
+    expect(rDiemNotFound.direct).toMatchObject({ matched: true, exists: false, reason: 'diem_khong_ton_tai' });
+    expect(rDiemNotFound.signals.status).toBe('reference_not_found');
+    expect(rDiemNotFound.signals.confidence).toBe('low');
+
+    const rDieuNotFound = await retrieveLegal('Điều 999 Luật Đường sắt quy định gì?', {
+      pool: highCosDb,
+      embedder,
+      allowDevOnly: true,
+      env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
+    });
+    expect(rDieuNotFound.direct).toMatchObject({ matched: true, exists: false, reason: 'dieu_khong_ton_tai' });
+    expect(rDieuNotFound.signals.status).toBe('reference_not_found');
+    expect(rDieuNotFound.signals.confidence).toBe('low');
+  });
+
+  it('LEGAL_FTS_RANK_NORM được truyền làm tham số thứ 3 của ts_rank_cd (mặc định 0, cấu hình qua env hoặc opts)', async () => {
+    const dbDefault = new MockRetrieveDb(SAMPLE_DOCS, mockChunks);
+    const res0 = await retrieveLegal('quy hoạch mạng lưới', {
+      pool: dbDefault,
+      embedder,
+      allowDevOnly: true,
+      explain: true,
+      dfStatsOverride: { totalChunks: 10, docFreq: new Map() },
+      env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
+    });
+    const ftsCall0 = dbDefault.lastCalls.find((c) => /ts_rank_cd\(c\.tsv/i.test(c.sql));
+    expect(ftsCall0).toBeDefined();
+    expect(ftsCall0!.sql).toContain("ts_rank_cd(c.tsv, to_tsquery('simple', $1), $3::int)");
+    expect(ftsCall0!.params[2]).toBe(0);
+    expect(res0.explain?.ftsRankNorm).toBe(0);
+
+    // Đọc từ env LEGAL_FTS_RANK_NORM=1
+    const dbEnv = new MockRetrieveDb(SAMPLE_DOCS, mockChunks);
+    const res1 = await retrieveLegal('quy hoạch mạng lưới', {
+      pool: dbEnv,
+      embedder,
+      allowDevOnly: true,
+      explain: true,
+      dfStatsOverride: { totalChunks: 10, docFreq: new Map() },
+      env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1', LEGAL_FTS_RANK_NORM: '1' },
+    });
+    const ftsCall1 = dbEnv.lastCalls.find((c) => /ts_rank_cd\(c\.tsv/i.test(c.sql));
+    expect(ftsCall1!.params[2]).toBe(1);
+    expect(res1.explain?.ftsRankNorm).toBe(1);
+
+    // Ghi đè qua opts.ftsRankNorm=2
+    const dbOpt = new MockRetrieveDb(SAMPLE_DOCS, mockChunks);
+    const res2 = await retrieveLegal('quy hoạch mạng lưới', {
+      pool: dbOpt,
+      embedder,
+      allowDevOnly: true,
+      ftsRankNorm: 2,
+      explain: true,
+      dfStatsOverride: { totalChunks: 10, docFreq: new Map() },
+      env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1', LEGAL_FTS_RANK_NORM: '1' },
+    });
+    const ftsCall2 = dbOpt.lastCalls.find((c) => /ts_rank_cd\(c\.tsv/i.test(c.sql));
+    expect(ftsCall2!.params[2]).toBe(2);
+    expect(res2.explain?.ftsRankNorm).toBe(2);
   });
 });
 
@@ -779,6 +900,8 @@ describe.skipIf(!hasDb)('L2.3 Retrieve tích hợp trên PostgreSQL thật (pgve
       });
       expect(rDirect.chunks[0].chunk_key).toBe('TEST-8801-ND-CP#d3a');
       expect(rDirect.chunks[0].source).toBe('direct');
+      expect(rDirect.signals.status).toBe('ok');
+      expect(rDirect.signals.confidence).toBe('high');
 
       // 2) Direct ref Khoản/Điểm tồn tại & không tồn tại
       const rDiemOk = await retrieveLegal('điểm c khoản 2 điều 1 NĐ thử nghiệm 8801', {
@@ -787,6 +910,8 @@ describe.skipIf(!hasDb)('L2.3 Retrieve tích hợp trên PostgreSQL thật (pgve
         env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '0' },
       });
       expect(rDiemOk.direct.exists).toBe(true);
+      expect(rDiemOk.signals.status).toBe('ok');
+      expect(rDiemOk.signals.confidence).toBe('high');
 
       const rKhoanMiss = await retrieveLegal('Điều 1 khoản 9 NĐ thử nghiệm 8801', {
         pool,
@@ -801,6 +926,8 @@ describe.skipIf(!hasDb)('L2.3 Retrieve tích hợp trên PostgreSQL thật (pgve
         reason: 'khoan_khong_ton_tai',
       });
       expect(rKhoanMiss.chunks[0].chunk_key).toBe('TEST-8801-ND-CP#d1');
+      expect(rKhoanMiss.signals.status).toBe('reference_not_found');
+      expect(rKhoanMiss.signals.confidence).toBe('low');
 
       const rDieuMiss = await retrieveLegal('Điều 999 NĐ thử nghiệm 8801', {
         pool,
@@ -814,16 +941,29 @@ describe.skipIf(!hasDb)('L2.3 Retrieve tích hợp trên PostgreSQL thật (pgve
         reason: 'dieu_khong_ton_tai',
       });
       expect(rDieuMiss.chunks.every((c) => c.source === 'hybrid')).toBe(true);
+      expect(rDieuMiss.signals.status).toBe('reference_not_found');
+      expect(rDieuMiss.signals.confidence).toBe('low');
 
-      // 3) FTS thật trên Postgres với câu dài + từ khóa đặc thù
+      // 3) FTS thật trên Postgres với câu dài + kiểm tra LEGAL_FTS_RANK_NORM (0, 1, 2)
       const rFts = await retrieveLegal('Kiểm tra định kỳ phanh hãm và tín hiệu đường sắt ở ga liên vận', {
         pool,
         embedder,
         explain: true,
-        env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '0' },
+        env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '0', LEGAL_FTS_RANK_NORM: '1' },
       });
       expect(rFts.signals.ftsHitTokens).toBeGreaterThan(0);
+      expect(rFts.explain?.ftsRankNorm).toBe(1);
       expect(rFts.chunks.some((c) => c.chunk_key === 'TEST-8801-ND-CP#d1')).toBe(true);
+
+      const rFts2 = await retrieveLegal('Kiểm tra định kỳ phanh hãm và tín hiệu đường sắt ở ga liên vận', {
+        pool,
+        embedder,
+        explain: true,
+        ftsRankNorm: 2,
+        env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '0' },
+      });
+      expect(rFts2.explain?.ftsRankNorm).toBe(2);
+      expect(rFts2.chunks.length).toBeGreaterThan(0);
 
       // 4) dev_only=true bị ẩn khi NODE_ENV=production kể cả khi ELIB_ALLOW_DEV_ONLY=1
       clearDocumentFrequencyCache();

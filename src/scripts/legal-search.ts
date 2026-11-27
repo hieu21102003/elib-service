@@ -57,8 +57,9 @@ export function formatHumanResult(result: RetrieveLegalResult, explain: boolean)
 
   lines.push(`DIRECT: ${JSON.stringify(result.direct)}`);
   lines.push(
-    `SIGNALS: maxCosine=${result.signals.maxCosine}, ftsHitTokens=${result.signals.ftsHitTokens}, ` +
-      `confidence=${result.signals.confidence}, ftsTokensUsed=[${result.signals.ftsTokensUsed.join(', ')}]`
+    `SIGNALS: status=${result.signals.status}, confidence=${result.signals.confidence}, ` +
+      `maxCosine=${result.signals.maxCosine}, ftsHitTokens=${result.signals.ftsHitTokens}, ` +
+      `ftsTokensUsed=[${result.signals.ftsTokensUsed.join(', ')}]`
   );
 
   if (explain && result.explain) {
@@ -72,7 +73,7 @@ export function formatHumanResult(result: RetrieveLegalResult, explain: boolean)
         `droppedHighDf=[${droppedDfStr}]${ex.keptLowestDfFallback ? ' [fallback-lowest-df]' : ''}`
     );
     lines.push(
-      `EXPLAIN: ftsQuery=${ex.ftsQuery ?? '(null)'} | latencyMs=${JSON.stringify(ex.latencyMs)}`
+      `EXPLAIN: ftsQuery=${ex.ftsQuery ?? '(null)'} | ftsRankNorm=${ex.ftsRankNorm} | latencyMs=${JSON.stringify(ex.latencyMs)}`
     );
   }
 
