@@ -637,15 +637,15 @@ describe.skipIf(!existsSync(REAL_DEV_95_PATH))(
       expect(res.devOnly).toBe(true);
       expect(res.status).toBe('ingested');
       expect(res.levelCounts).toEqual({
-        dieu: 59,
-        khoan: 0,
+        dieu: 58,
+        khoan: 5,
         diem: 0,
         phu_luc: 0,
         can_cu: 4,
       });
-      expect(res.chunkCount).toBe(63);
-      // Mọi chunk đều nằm gọn dưới giới hạn 2048 token của gemini-embedding-001
-      expect(Math.max(...res.parsed.chunks.map((c) => c.tokenCount))).toBeLessThanOrEqual(2048);
+      expect(res.chunkCount).toBe(67);
+      // Mọi chunk đều nằm gọn dưới giới hạn 2040 token của gemini-embedding-001
+      expect(Math.max(...res.parsed.chunks.map((c) => c.tokenCount))).toBeLessThanOrEqual(2040);
 
       const byKey = new Map(res.parsed.chunks.map((c) => [c.chunkKey, c]));
 
@@ -657,23 +657,26 @@ describe.skipIf(!existsSync(REAL_DEV_95_PATH))(
       expect(d9.content).toContain('Chú thích: [2]');
       expect(d9.cauTruc).toEqual({ '1': [], '2': [] });
 
-      // Điều 56: có bảng không tiêu đề + chú thích + sửa đổi luật khác, "1.[10]" nằm trong cau_truc, blockquote không vào cau_truc
-      const d56 = byKey.get('95-2025-QH15#d56')!;
-      expect(d56.headingPath).toBe('Luật Đường sắt 95/2025/QH15 – Chương IV – Điều 56');
-      expect(d56.flags).toEqual(['bang', 'bang_khong_co_tieu_de', 'co_chu_thich', 'sua_doi_luat_khac']);
-      expect(d56.content).not.toContain('<!--');
-      expect(d56.embedText).not.toContain('<!--');
-      expect(d56.content).toContain('|   |   |   |');
-      expect(d56.cauTruc).toEqual({
-        '1': [],
-        '2': [],
-        '3': ['a', 'b', 'c'],
-        '4': ['a', 'b'],
-        '5': [],
-      });
-      expect(validateClaim(d56, '1')).toBe(true);
-      expect(validateClaim(d56, '3', 'c')).toBe(true);
-      expect(validateClaim(d56, '4', 'c')).toBe(false);
+      // Điều 56 (đã tách theo Khoản ở ngưỡng mặc định 1100): kiểm tra từng Khoản #d56#k1..#k5
+      const d56k1 = byKey.get('95-2025-QH15#d56#k1')!;
+      const d56k2 = byKey.get('95-2025-QH15#d56#k2')!;
+      const d56k3 = byKey.get('95-2025-QH15#d56#k3')!;
+      const d56k4 = byKey.get('95-2025-QH15#d56#k4')!;
+      const d56k5 = byKey.get('95-2025-QH15#d56#k5')!;
+      expect(d56k1.headingPath).toBe('Luật Đường sắt 95/2025/QH15 – Chương IV – Điều 56 – Khoản 1');
+      expect(d56k1.cauTruc).toEqual({ '1': [] });
+      expect(d56k2.cauTruc).toEqual({ '2': [] });
+      expect(d56k2.flags).toContain('bang');
+      expect(d56k2.flags).toContain('bang_khong_co_tieu_de');
+      expect(d56k2.content).not.toContain('<!--');
+      expect(d56k2.content).toContain('|   |   |   |');
+      expect(d56k3.cauTruc).toEqual({ '3': ['a', 'b', 'c'] });
+      expect(d56k4.cauTruc).toEqual({ '4': ['a', 'b'] });
+      expect(d56k5.cauTruc).toEqual({ '5': [] });
+      expect(validateClaim(d56k1, '1')).toBe(true);
+      expect(validateClaim(d56k2, '2', 'a')).toBe(false);
+      expect(validateClaim(d56k3, '3', 'c')).toBe(true);
+      expect(validateClaim(d56k4, '4', 'c')).toBe(false);
 
       // Chú thích cấp Chương/Mục có flag chu_thich_cap_chuong
       const ccChapIV = byKey.get('95-2025-QH15#cc-Chuong-IV')!;
@@ -693,7 +696,7 @@ describe.skipIf(!existsSync(REAL_DEV_95_PATH))(
         env: { ELIB_ALLOW_DEV_ONLY: '1', NODE_ENV: 'development' },
       });
       expect(rerun[0].status).toBe('skipped');
-      expect(db.chunks.length).toBe(63);
+      expect(db.chunks.length).toBe(67);
       expect(embedder.documentCalls).toBe(1);
     });
   }
@@ -927,8 +930,13 @@ describe.skipIf(!existsSync(REAL_DEV_95_PATH) || !existsSync(REAL_VALIDATE_JSON)
         filePath: REAL_DEV_95_PATH,
         env: { ELIB_ALLOW_DEV_ONLY: '1', NODE_ENV: 'development' },
       });
-      expect(parsed.levelCounts.dieu).toBe(validateReport.metrics.md_article_count);
-      expect(parsed.levelCounts.dieu).toBe(59);
+      const distinctArticles = new Set(
+        parsed.chunks
+          .filter((c) => (c.level === 'dieu' || c.level === 'khoan' || c.level === 'diem') && c.dieuSo)
+          .map((c) => c.dieuSo)
+      );
+      expect(distinctArticles.size).toBe(validateReport.metrics.md_article_count);
+      expect(distinctArticles.size).toBe(59);
     });
   }
 );

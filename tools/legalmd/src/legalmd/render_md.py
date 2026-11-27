@@ -31,7 +31,9 @@ VALID_TRANG_THAI = {
 
 @dataclass
 class RenderConfig:
-    max_tokens: int = 1200
+    # Ước lượng chars/3.5 thường thấp hơn ~33% so với token thật (Gemini) ở chunk dài/có bảng,
+    # nên ngưỡng mặc định 1100 ước lượng tương đương ~1450 token thật.
+    max_tokens: int = 1100
     chars_per_token: float = 3.5
     max_table_rows: int = 30
 

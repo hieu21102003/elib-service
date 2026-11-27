@@ -17,6 +17,7 @@ import { registerPreviewRoutes } from './routes/previews.js';
 import { registerInternalStandardsRoutes } from './routes/internal-standards.js';
 import { registerStandardFileRoutes } from './routes/standards-files.js';
 import { registerTocRoutes } from './routes/toc.js';
+import { registerLegalRoutes, type LegalRoutesDeps } from './routes/legal.js';
 import { startPreviewJob } from './previews/job.js';
 import { startCodeCheckJob } from './standards/code-check-job.js';
 import { startTocJob } from './toc/job.js';
@@ -44,6 +45,8 @@ export interface CreateAppOptions {
    * TOC_JOB_ENABLED=true.
    */
   tocJob?: boolean;
+  /** Dependency injection cho route /api/legal/chat (dùng trong test để thay embedder/LLM giả). */
+  legalDeps?: LegalRoutesDeps;
 }
 
 export async function createApp(opts: CreateAppOptions = {}) {
@@ -185,6 +188,7 @@ export async function createApp(opts: CreateAppOptions = {}) {
   registerInternalStandardsRoutes(app, pool, cfg);
   registerStandardFileRoutes(app, pool);
   registerTocRoutes(app, pool, cfg);
+  registerLegalRoutes(app, pool, opts.legalDeps);
 
   if (opts.previewJob) {
     const job = startPreviewJob(pool, storage, cfg, (message) => app.log.info(message));

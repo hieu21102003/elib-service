@@ -665,7 +665,7 @@ def _check_quote_mode_integrity(
 
 def _check_token_distribution(
     body: str,
-    max_tokens: int = 1200,
+    max_tokens: int = 1100,
     chars_per_token: float = 3.5,
 ) -> tuple[CheckResult, dict[str, Any]]:
     """Compute token stats per Article and warn on oversized unsplit chunks."""
@@ -1494,7 +1494,7 @@ def is_dev_only_allowed_failure(failure: dict[str, Any]) -> bool:
 def validate_markdown(
     md_path: str | Path,
     docx_path: str | Path | None = None,
-    max_tokens: int = 1200,
+    max_tokens: int = 1100,
     chars_per_token: float = 3.5,
     preservation_threshold: float = 0.99,
     allowed_article_gaps: Any = None,

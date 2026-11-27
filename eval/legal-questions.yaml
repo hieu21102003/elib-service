@@ -1,0 +1,85 @@
+# Bộ câu hỏi đánh giá Legal RAG (L2.4 — mẫu ban đầu từ bộ 14 câu của L2.3; sẽ mở rộng khi nạp thêm văn bản).
+# Cấu trúc mỗi mục:
+#   id, group, question, expect (answered | refused | reference_not_found),
+#   expected_citations?: [{ dieu, khoan?, diem? }], note?: string
+
+questions:
+  - id: Q01
+    group: in_scope_semantic
+    question: "Quy hoạch mạng lưới đường sắt do ai lập?"
+    expect: answered
+    expected_citations:
+      - dieu: "19"
+
+  - id: Q02
+    group: in_scope_direct
+    question: "Điều 9 Luật Đường sắt quy định gì?"
+    expect: answered
+    expected_citations:
+      - dieu: "9"
+
+  - id: Q03
+    group: in_scope_direct
+    question: "Khoản 2 Điều 19 Luật Đường sắt"
+    expect: answered
+    expected_citations:
+      - dieu: "19"
+        khoan: "2"
+
+  - id: Q04
+    group: in_scope_direct
+    question: "điểm c khoản 2 điều 19 luật đường sắt"
+    expect: answered
+    expected_citations:
+      - dieu: "19"
+        khoan: "2"
+        diem: "c"
+
+  - id: Q05
+    group: reference_not_found
+    question: "Điều 19 khoản 7"
+    expect: reference_not_found
+
+  - id: Q06
+    group: reference_not_found
+    question: "Điều 999 Luật Đường sắt quy định gì?"
+    expect: reference_not_found
+
+  - id: Q07
+    group: in_scope_semantic
+    question: "Ai định giá dịch vụ điều hành giao thông vận tải đường sắt?"
+    expect: answered
+    expected_citations:
+      - dieu: "56"
+        khoan: "3"
+
+  - id: Q08
+    group: in_scope_semantic
+    question: "yêu cầu đối với phát triển công nghiệp đường sắt"
+    expect: answered
+    expected_citations:
+      - dieu: "37"
+
+  - id: Q09
+    group: out_of_scope
+    question: "Mức thuế thu nhập cá nhân hiện nay là bao nhiêu?"
+    expect: refused
+
+  - id: Q10
+    group: out_of_scope
+    question: "Thủ tục đăng ký kết hôn gồm những gì?"
+    expect: refused
+
+  - id: Q11
+    group: out_of_scope
+    question: "Công thức nấu phở bò"
+    expect: refused
+
+  - id: Q12
+    group: out_of_scope
+    question: "Điều kiện cấp giấy phép xây dựng là gì?"
+    expect: refused
+    # Lưu ý (Step 0c): Luật Xây dựng CHƯA nạp vào kho. Với một số cấu hình tách chunk (vd max_tokens=800),
+    # câu này có thể rơi vào mức confidence='medium' (nhánh c) do Luật Đường sắt có nhắc cấp phép xây dựng
+    # trong phạm vi bảo vệ đường sắt; khi đó hệ thống PHẢI bị chặn bởi LLM (insufficient=true) hoặc tầng kiểm tra trích dẫn bước 4.
+    note: "Luật Xây dựng chưa nạp; nếu rơi vào medium thì phải do LLM insufficient=true hoặc tầng kiểm tra trích dẫn chặn."

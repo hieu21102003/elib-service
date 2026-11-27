@@ -38,7 +38,9 @@
     "backfill:previews": "tsx src/scripts/backfill-previews.ts",
     "backfill:toc": "tsx src/scripts/backfill-toc.ts",
     "backfill:legal": "tsx src/scripts/backfill-legal.ts",
-    "legal:search": "tsx src/scripts/legal-search.ts"
+    "legal:search": "tsx src/scripts/legal-search.ts",
+    "legal:chat": "tsx src/scripts/legal-chat.ts",
+    "legal:eval": "tsx src/scripts/legal-eval.ts"
   },
   "type": "module",
   "version": "0.1.0"

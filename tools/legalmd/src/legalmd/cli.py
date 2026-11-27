@@ -488,7 +488,7 @@ def generate_review_html(
     out_path: Path,
     sample_size: int = 10,
     seed: int | None = None,
-    max_tokens: int = 1200,
+    max_tokens: int = 1100,
     chars_per_token: float = 3.5,
     allowed_article_gaps: Any = None,
 ) -> Path:
@@ -931,7 +931,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_conv.add_argument("--meta", required=True, help="Path to metadata/documents.yaml")
     p_conv.add_argument("--out", required=True, help="Output directory (e.g. data/normalized/)")
     p_conv.add_argument("--so-hieu", default=None, help="Explicit so_hieu override for single file")
-    p_conv.add_argument("--max-tokens", type=int, default=1200, help="Token threshold for splitting long Điều (default: 1200)")
+    p_conv.add_argument("--max-tokens", type=int, default=1100, help="Token threshold for splitting long Điều (default: 1100; ~1450 real tokens on long/table chunks)")
     p_conv.add_argument("--chars-per-token", type=float, default=3.5, help="Chars per token estimate (default: 3.5)")
     p_conv.add_argument("--max-table-rows", type=int, default=30, help="Max data rows per table chunk (default: 30)")
     p_conv.set_defaults(func=cmd_convert)
@@ -942,7 +942,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("--raw-dir", default="data/raw", help="Directory containing source .docx/.pdf files")
     p_val.add_argument("--report-dir", default="data/reports", help="Directory to write JSON validation reports")
     p_val.add_argument("--meta", default="metadata/documents.yaml", help="Optional metadata YAML for file_nguon & allowed_article_gaps")
-    p_val.add_argument("--max-tokens", type=int, default=1200, help="Token threshold for WARN check")
+    p_val.add_argument("--max-tokens", type=int, default=1100, help="Token threshold for WARN check (default: 1100)")
     p_val.add_argument("--chars-per-token", type=float, default=3.5, help="Chars per token estimate")
     p_val.set_defaults(func=cmd_validate)
 
@@ -956,7 +956,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--sample", type=int, default=10, help="Number of random Điều to sample (default: 10)")
     p_rev.add_argument("--seed", type=int, default=None, help="Random seed for reproducible sampling")
     p_rev.add_argument("--out", default=None, help="Explicit output HTML file path")
-    p_rev.add_argument("--max-tokens", type=int, default=1200, help="Token threshold")
+    p_rev.add_argument("--max-tokens", type=int, default=1100, help="Token threshold (default: 1100)")
     p_rev.add_argument("--chars-per-token", type=float, default=3.5, help="Chars per token estimate")
     p_rev.set_defaults(func=cmd_review)
 
@@ -995,7 +995,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prom.add_argument("--raw-dir", default="data/raw", help="Directory containing source .docx/.pdf files")
     p_prom.add_argument("--report-dir", default="data/reports", help="Directory to write JSON validation report")
     p_prom.add_argument("--meta", default="metadata/documents.yaml", help="Path to metadata/documents.yaml")
-    p_prom.add_argument("--max-tokens", type=int, default=1200, help="Token threshold")
+    p_prom.add_argument("--max-tokens", type=int, default=1100, help="Token threshold (default: 1100)")
     p_prom.add_argument("--chars-per-token", type=float, default=3.5, help="Chars per token estimate")
     p_prom.set_defaults(func=cmd_promote)
 

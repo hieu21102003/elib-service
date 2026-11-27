@@ -462,7 +462,7 @@ describe('L2.3 retrieveLegal với Mock DB & DeterministicFakeEmbedder', () => {
       env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
     });
 
-    expect(res.direct).toEqual({
+    expect(res.direct).toMatchObject({
       matched: true,
       dieu: '19',
       khoan: '2',
@@ -495,13 +495,14 @@ describe('L2.3 retrieveLegal với Mock DB & DeterministicFakeEmbedder', () => {
       allowDevOnly: true,
       env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
     });
-    expect(resKhoan.direct).toEqual({
+    expect(resKhoan.direct).toMatchObject({
       matched: true,
       dieu: '19',
       khoan: '7',
       so_hieu: '95/2025/QH15',
       exists: false,
       reason: 'khoan_khong_ton_tai',
+      available_khoan: ['1', '2'],
     });
     expect(resKhoan.chunks[0].chunk_key).toBe('95-2025-QH15#d19');
     expect(resKhoan.chunks[0].source).toBe('direct');
@@ -512,7 +513,7 @@ describe('L2.3 retrieveLegal với Mock DB & DeterministicFakeEmbedder', () => {
       allowDevOnly: true,
       env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
     });
-    expect(resDiem.direct).toEqual({
+    expect(resDiem.direct).toMatchObject({
       matched: true,
       dieu: '19',
       khoan: '2',
@@ -520,6 +521,7 @@ describe('L2.3 retrieveLegal với Mock DB & DeterministicFakeEmbedder', () => {
       so_hieu: '95/2025/QH15',
       exists: false,
       reason: 'diem_khong_ton_tai',
+      available_diem: ['a', 'b', 'c'],
     });
     expect(resDiem.chunks[0].chunk_key).toBe('95-2025-QH15#d19');
     expect(resDiem.chunks[0].source).toBe('direct');
@@ -533,7 +535,7 @@ describe('L2.3 retrieveLegal với Mock DB & DeterministicFakeEmbedder', () => {
       allowDevOnly: true,
       env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
     });
-    expect(res.direct).toEqual({
+    expect(res.direct).toMatchObject({
       matched: true,
       dieu: '999',
       so_hieu: '95/2025/QH15',
@@ -804,6 +806,104 @@ describe('L2.3 retrieveLegal với Mock DB & DeterministicFakeEmbedder', () => {
     expect(ftsCall2!.params[2]).toBe(2);
     expect(res2.explain?.ftsRankNorm).toBe(2);
   });
+
+  it('Step 0b: shortcut direct trên Điều đã tách theo nhiều Khoản (tồn tại, không tồn tại, không chiếm hết trần 6 chunk)', async () => {
+    const splitChunks: MockChunkRow[] = [
+      ...Array.from({ length: 5 }, (_, idx) => {
+        const k = String(idx + 1);
+        const diemList = k === '3' ? ['a', 'b', 'c'] : k === '4' ? ['a', 'b'] : [];
+        return {
+          chunk_id: 100 + idx,
+          chunk_key: `95-2025-QH15#d56#k${k}`,
+          document_id: 1,
+          so_hieu: '95/2025/QH15',
+          ten_van_ban: 'Luật Đường sắt',
+          ten_ngan: 'Luật Đường sắt',
+          heading_path: `Luật Đường sắt 95/2025/QH15 – Chương IV – Điều 56 – Khoản ${k}`,
+          level: 'khoan' as const,
+          dieu_so: '56',
+          dieu_ten: 'Sửa đổi, bổ sung, bãi bỏ một số điều, phụ lục của các luật có liên quan',
+          khoan_so: k,
+          diem: null,
+          content: `${k}. Nội dung khoản ${k} của Điều 56.`,
+          embed_text: `Luật Đường sắt Điều 56 Khoản ${k} nội dung`,
+          token_count: 350,
+          flags: [],
+          cau_truc: { [k]: diemList },
+          position: 560 + idx,
+          vectorScore: 0.75 - idx * 0.01,
+          ftsScore: 0.4,
+        };
+      }),
+      ...mockChunks.filter((c) => c.chunk_key !== '95-2025-QH15#cc-Chuong-IV'),
+    ];
+
+    const db = new MockRetrieveDb(SAMPLE_DOCS, splitChunks);
+
+    // 1) "Điều 56 Luật Đường sắt" (không chỉ định Khoản) -> direct capped <= 3 để không chiếm hết trần 6 chunk
+    const rAll = await retrieveLegal('Điều 56 Luật Đường sắt', {
+      pool: db,
+      embedder,
+      allowDevOnly: true,
+      maxChunks: 6,
+      env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
+    });
+    expect(rAll.direct).toMatchObject({ matched: true, dieu: '56', so_hieu: '95/2025/QH15', exists: true });
+    expect(rAll.signals).toMatchObject({ status: 'ok', confidence: 'high' });
+    const directCount = rAll.chunks.filter((c) => c.source === 'direct').length;
+    expect(directCount).toBeLessThanOrEqual(3);
+    expect(rAll.chunks.length).toBeLessThanOrEqual(6);
+    expect(rAll.chunks.some((c) => c.source === 'hybrid')).toBe(true);
+
+    // 2) "Khoản 3 Điều 56" -> đúng chunk #d56#k3 đứng #1
+    const rK3 = await retrieveLegal('Khoản 3 Điều 56', {
+      pool: db,
+      embedder,
+      allowDevOnly: true,
+      env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
+    });
+    expect(rK3.direct).toMatchObject({ matched: true, dieu: '56', khoan: '3', exists: true });
+    expect(rK3.chunks[0].chunk_key).toBe('95-2025-QH15#d56#k3');
+    expect(rK3.chunks[0].source).toBe('direct');
+    expect(rK3.chunks[0].content).toMatch(/^Điều 56\. Sửa đổi/);
+
+    // 3) "Khoản 9 Điều 56" -> exists=false, khoan_khong_ton_tai, available_khoan đủ 1..5
+    const rK9 = await retrieveLegal('Khoản 9 Điều 56', {
+      pool: db,
+      embedder,
+      allowDevOnly: true,
+      env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
+    });
+    expect(rK9.direct).toMatchObject({
+      matched: true,
+      dieu: '56',
+      khoan: '9',
+      exists: false,
+      reason: 'khoan_khong_ton_tai',
+      available_khoan: ['1', '2', '3', '4', '5'],
+    });
+    expect(rK9.signals).toMatchObject({ status: 'reference_not_found', confidence: 'low' });
+
+    // 4) "Điều 56 khoản 2 điểm a" -> Khoản 2 có nhưng không có Điểm a -> diem_khong_ton_tai, trả đúng chunk #d56#k2 đứng #1
+    const rK2Da = await retrieveLegal('Điều 56 khoản 2 điểm a', {
+      pool: db,
+      embedder,
+      allowDevOnly: true,
+      env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '1' },
+    });
+    expect(rK2Da.direct).toMatchObject({
+      matched: true,
+      dieu: '56',
+      khoan: '2',
+      diem: 'a',
+      exists: false,
+      reason: 'diem_khong_ton_tai',
+      available_khoan: ['1', '2', '3', '4', '5'],
+      available_diem: [],
+    });
+    expect(rK2Da.signals).toMatchObject({ status: 'reference_not_found', confidence: 'low' });
+    expect(rK2Da.chunks[0].chunk_key).toBe('95-2025-QH15#d56#k2');
+  });
 });
 
 // --- DB integration tests (chỉ chạy khi ELIB_RUN_DB_TESTS=1 & DATABASE_URL) ---
@@ -838,6 +938,36 @@ c) Kiểm tra định kỳ phanh hãm.
 Ngữ cảnh: Nghị định thử nghiệm truy xuất – Chương I – Điều 3a
 
 1. Ga liên vận quốc tế do Bộ Xây dựng phê duyệt quy hoạch chi tiết.
+
+### Điều 56. Sửa đổi quy định liên quan [TEST/8801/NĐ-CP]
+Ngữ cảnh: Nghị định thử nghiệm truy xuất – Chương I – Điều 56
+
+#### Khoản 1 – Điều 56 [TEST/8801/NĐ-CP]
+Ngữ cảnh: Nghị định thử nghiệm truy xuất – Chương I – Điều 56 – Khoản 1
+
+1. (được bãi bỏ)
+
+#### Khoản 2 – Điều 56 [TEST/8801/NĐ-CP]
+Ngữ cảnh: Nghị định thử nghiệm truy xuất – Chương I – Điều 56 – Khoản 2
+
+2. Sửa đổi biểu phí đường sắt (không có điểm con).
+
+#### Khoản 3 – Điều 56 [TEST/8801/NĐ-CP]
+Ngữ cảnh: Nghị định thử nghiệm truy xuất – Chương I – Điều 56 – Khoản 3
+
+3. Sửa đổi định giá dịch vụ điều hành:
+a) Đường sắt quốc gia do Bộ Xây dựng định giá tối đa;
+b) Đường sắt địa phương do UBND cấp tỉnh định giá tối đa.
+
+#### Khoản 4 – Điều 56 [TEST/8801/NĐ-CP]
+Ngữ cảnh: Nghị định thử nghiệm truy xuất – Chương I – Điều 56 – Khoản 4
+
+4. Quy định liên quan đất đai.
+
+#### Khoản 5 – Điều 56 [TEST/8801/NĐ-CP]
+Ngữ cảnh: Nghị định thử nghiệm truy xuất – Chương I – Điều 56 – Khoản 5
+
+5. Quy định liên quan xây dựng.
 `;
 
 const FIXTURE_DEV_MD = `---
@@ -984,6 +1114,46 @@ describe.skipIf(!hasDb)('L2.3 Retrieve tích hợp trên PostgreSQL thật (pgve
       });
       expect(rDevAllowed.direct.exists).toBe(true);
       expect(rDevAllowed.chunks[0].chunk_key).toBe('TEST-8802-ND-CP#d77');
+
+      // 5) Step 0b: Direct shortcut trên Điều 56 đã tách thành 5 Khoản trên PostgreSQL thật
+      const rSplitK3 = await retrieveLegal('Khoản 3 Điều 56 NĐ thử nghiệm 8801', {
+        pool,
+        embedder,
+        env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '0' },
+      });
+      expect(rSplitK3.direct).toMatchObject({ matched: true, dieu: '56', khoan: '3', exists: true });
+      expect(rSplitK3.chunks[0].chunk_key).toBe('TEST-8801-ND-CP#d56#k3');
+
+      const rSplitK9 = await retrieveLegal('Khoản 9 Điều 56 NĐ thử nghiệm 8801', {
+        pool,
+        embedder,
+        env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '0' },
+      });
+      expect(rSplitK9.direct).toMatchObject({
+        matched: true,
+        dieu: '56',
+        khoan: '9',
+        exists: false,
+        reason: 'khoan_khong_ton_tai',
+        available_khoan: ['1', '2', '3', '4', '5'],
+      });
+      expect(rSplitK9.signals).toMatchObject({ status: 'reference_not_found', confidence: 'low' });
+
+      const rSplitK2Da = await retrieveLegal('Điều 56 khoản 2 điểm a NĐ thử nghiệm 8801', {
+        pool,
+        embedder,
+        env: { NODE_ENV: 'development', ELIB_ALLOW_DEV_ONLY: '0' },
+      });
+      expect(rSplitK2Da.direct).toMatchObject({
+        matched: true,
+        dieu: '56',
+        khoan: '2',
+        diem: 'a',
+        exists: false,
+        reason: 'diem_khong_ton_tai',
+        available_diem: [],
+      });
+      expect(rSplitK2Da.chunks[0].chunk_key).toBe('TEST-8801-ND-CP#d56#k2');
     } finally {
       await pool.query("DELETE FROM legal_documents WHERE so_hieu IN ('TEST/8801/NĐ-CP', 'TEST/8802/NĐ-CP')");
       await pool.end();

@@ -164,7 +164,8 @@ Sau dòng `Ngữ cảnh:` là 1 dòng trống trước khi vào nội dung.
 
 - Công thức ước lượng token mặc định (cấu hình được qua CLI):
   $$\text{tokens}(s) = \left\lceil \frac{\operatorname{len}(s)}{\text{chars\_per\_token}} \right\rceil, \quad \text{mặc định } \text{chars\_per\_token} = 3.5$$
-- Ngưỡng mặc định: `max_tokens = 1200` (cấu hình được).
+- Ngưỡng mặc định: `max_tokens = 1100` (cấu hình được qua `--max-tokens`).
+  - *Lưu ý hiệu chuẩn:* công thức ước lượng `len(s) / 3.5` đang thấp hơn khoảng **~33%** so với số token thật (Gemini `countTokens`) ở các chunk dài hoặc có bảng Markdown/HTML, nên ngưỡng **1100 token ước lượng ≈ ~1450 token thật** (an toàn dưới trần `LEGAL_EMBED_MAX_TOKENS=2040` và tránh pha loãng embedding trên Điều dài sửa nhiều luật như Điều 56 Luật Đường sắt).
 - Quy tắc tách:
   1. Nếu tổng ước lượng token của một Điều $\le$ `max_tokens`: giữ nguyên trong `### Điều ...`.
   2. Nếu tổng token của Điều $>$ `max_tokens` **và** Điều có ít nhất 1 Khoản đánh số:

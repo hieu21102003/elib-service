@@ -235,11 +235,11 @@ def build_synthetic_comprehensive_docx(output_path: Path) -> Path:
     long_sentence_a = (
         "Doanh nghiệp quản lý tài sản kết cấu hạ tầng đường sắt có trách nhiệm tổ chức lập kế hoạch bảo trì định kỳ hàng năm, "
         "kiểm định chất lượng công trình cầu hầm đường sắt, theo dõi diễn biến địa chất công trình và cập nhật cơ sở dữ liệu quốc gia về hạ tầng giao thông đường sắt. "
-    ) * 14
+    ) * 12
     long_sentence_b = (
         "Cơ quan quản lý nhà nước chuyên ngành đường sắt thực hiện kiểm tra, thanh tra việc chấp hành quy chuẩn kỹ thuật quốc gia, "
         "tiêu chuẩn bảo trì, định mức kinh tế kỹ thuật và hướng dẫn các địa phương phối hợp xử lý điểm giao cắt đồng mức giữa đường bộ và đường sắt. "
-    ) * 14
+    ) * 12
     add_para(doc, f"1. Trách nhiệm của doanh nghiệp kinh doanh kết cấu hạ tầng đường sắt: {long_sentence_a.strip()}")
     add_para(doc, f"2. Trách nhiệm của cơ quan quản lý nhà nước và tổ chức liên quan: {long_sentence_b.strip()}")
 
