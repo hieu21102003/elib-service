@@ -1,0 +1,22 @@
+# Metadata văn bản pháp luật nhập tay cho pipeline legalmd.
+# Quy chuẩn trường xem chi tiết tại tools/legalmd/SPEC.md (mục 3).
+#
+# Các giá trị hợp lệ của trang_thai:
+#   - con_hieu_luc
+#   - het_hieu_luc_mot_phan
+#   - het_hieu_luc
+#   - chua_co_hieu_luc
+
+documents:
+  - so_hieu: "67/2026/NĐ-CP"
+    loai_van_ban: "Nghị định"
+    ten_van_ban: "Quy định chi tiết một số điều của Luật Đường sắt"
+    co_quan_ban_hanh: "Chính phủ"
+    ngay_ban_hanh: "2026-03-15"
+    ngay_hieu_luc: "2026-05-01"
+    trang_thai: "con_hieu_luc"
+    sua_doi_van_ban: []
+    nguon_url: "https://vbpl.vn/"
+    bi_danh:
+      - "NĐ 67"
+      - "Nghị định 67"
