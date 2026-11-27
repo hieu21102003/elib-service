@@ -50,9 +50,11 @@ def build_frontmatter_dict(metadata: dict[str, Any]) -> dict[str, Any]:
         "so_hieu": normalize_unicode(str(metadata["so_hieu"])),
         "loai_van_ban": normalize_unicode(str(metadata["loai_van_ban"])),
         "ten_van_ban": normalize_unicode(str(metadata["ten_van_ban"])),
-        "ngay_ban_hanh": _format_date_str(metadata["ngay_ban_hanh"]),
-        "trang_thai": str(metadata["trang_thai"]).strip(),
     }
+    if metadata.get("ten_ngan"):
+        fm["ten_ngan"] = normalize_unicode(str(metadata["ten_ngan"]))
+    fm["ngay_ban_hanh"] = _format_date_str(metadata["ngay_ban_hanh"])
+    fm["trang_thai"] = str(metadata["trang_thai"]).strip()
     if metadata.get("co_quan_ban_hanh"):
         fm["co_quan_ban_hanh"] = normalize_unicode(str(metadata["co_quan_ban_hanh"]))
     if metadata.get("ngay_hieu_luc"):
@@ -337,14 +339,19 @@ def render_markdown(
     so_hieu = normalize_unicode(str(metadata["so_hieu"]))
     loai = normalize_unicode(str(metadata["loai_van_ban"]))
     ten = normalize_unicode(str(metadata["ten_van_ban"]))
+    ten_ngan = normalize_unicode(str(metadata["ten_ngan"])) if metadata.get("ten_ngan") else ""
+    display_name = ten_ngan if ten_ngan else loai
 
     sections: list[str] = []
 
     # 1. Frontmatter
     sections.append(render_frontmatter(metadata))
 
-    # 2. H1 Title
-    sections.append(f"# {loai} {so_hieu} — {ten}")
+    # 2. H1 Title (uses ten_ngan when present, avoiding duplicate "— <ten>" when ten_ngan == ten)
+    if ten_ngan and ten_ngan.lower() == ten.lower():
+        sections.append(f"# {display_name} {so_hieu}")
+    else:
+        sections.append(f"# {display_name} {so_hieu} — {ten}")
 
     # 2b. Consolidated law sources (Văn bản hợp nhất – nguồn sửa đổi)
     if tree.consolidated_sources:
@@ -387,7 +394,7 @@ def render_markdown(
         if sec_fn:
             sections.append(sec_fn)
         for art in sec.articles:
-            sections.append(_render_article(art, loai, so_hieu, cfg))
+            sections.append(_render_article(art, display_name, so_hieu, cfg))
 
     for item in tree.body_items:
         if isinstance(item, ChapterNode):
@@ -407,14 +414,14 @@ def render_markdown(
                 if isinstance(sub, SectionNode):
                     render_section_node(sub)
                 elif isinstance(sub, ArticleNode):
-                    sections.append(_render_article(sub, loai, so_hieu, cfg))
+                    sections.append(_render_article(sub, display_name, so_hieu, cfg))
         elif isinstance(item, SectionNode):
             render_section_node(item)
         elif isinstance(item, ArticleNode):
-            sections.append(_render_article(item, loai, so_hieu, cfg))
+            sections.append(_render_article(item, display_name, so_hieu, cfg))
 
     # 5. Appendices
     for app in tree.appendices:
-        sections.append(_render_appendix(app, loai, so_hieu, cfg))
+        sections.append(_render_appendix(app, display_name, so_hieu, cfg))
 
     return "\n\n".join(s for s in sections if s).strip() + "\n"

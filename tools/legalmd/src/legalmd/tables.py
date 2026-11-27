@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -39,6 +40,8 @@ class ParsedTable:
     num_rows: int = 0
     num_cols: int = 0
     header_row_count: int = 1
+    has_header: bool = True
+    page: int | None = None
     has_merges: bool = False
     has_nested_table: bool = False
     is_complex: bool = False
@@ -46,6 +49,45 @@ class ParsedTable:
     is_boilerplate: bool = False
     boilerplate_reason: str | None = None
     raw_text: str = ""
+
+
+# Regexes for detecting headerless tables (where row 0 is already data, e.g. col 0 is item number "3", "17", "36")
+_RE_DATA_ITEM_CODE = re.compile(r"^(?:\d+(?:\.\d+)*[a-zđ]?\.?|[a-zđ]\))$", re.IGNORECASE)
+_RE_HEADER_HINT = re.compile(
+    r"^(?:stt|tt|số\s+thứ\s+tự|mục|mã(?:\s+số)?|tên\b|nội\s+dung|loại\b|chỉ\s+tiêu|"
+    r"đơn\s+vị|mức\b|thẩm\s+quyền|cơ\s+quan|ghi\s+chú|nhóm\b|cột\b|khổ\b|tốc\s+độ|"
+    r"danh\s+mục|hạng\s+mục|chi\s+tiết|giá\s+trị|tuyến\b)",
+    re.IGNORECASE,
+)
+
+
+def detect_table_has_header(grid: list[list[str]], explicit_header: bool = False) -> bool:
+    """Heuristically determine whether row 0 is a genuine column header or already a data row."""
+    if not grid or explicit_header:
+        return True
+    row0 = [c.strip() for c in grid[0]]
+    if not any(row0):
+        return False
+
+    c0 = row0[0]
+    # Check sequential column-index bar like ["1", "2", "3"]
+    non_empty = [c for c in row0 if c]
+    is_col_num_bar = (
+        len(non_empty) >= 2
+        and all(c.isdigit() for c in non_empty)
+        and [int(c) for c in non_empty] == list(range(1, len(non_empty) + 1))
+    )
+
+    # Rule 1: Col 0 is an item/section number (e.g. "3", "3.1", "17", "36", "a)")
+    if c0 and _RE_DATA_ITEM_CODE.match(c0) and not is_col_num_bar:
+        return False
+
+    # Rule 2: Row 0 contains bullet list items or long prose (> 120 chars) and no header hints
+    if not any(_RE_HEADER_HINT.match(c) for c in row0 if c):
+        if any(c.startswith("- ") or len(c) > 120 for c in row0):
+            return False
+
+    return True
 
 
 def _run_is_vanished(r_el: Any) -> bool:
@@ -382,7 +424,7 @@ def parse_ooxml_table(
                     for c in range(c_start, min(c_start + c_span, num_cols)):
                         active_vmerge.pop(c, None)
 
-    # Determine header_row_count
+    # Determine header_row_count & whether row 0 is a genuine header
     header_row_count = 0
     for is_hdr in explicit_header_flags:
         if is_hdr:
@@ -390,6 +432,7 @@ def parse_ooxml_table(
         else:
             break
 
+    has_explicit_hdr = header_row_count > 0
     if header_row_count <= 1 and num_rows >= 2 and cell_rows[0]:
         max_row0_rowspan = max(c.rowspan for c in cell_rows[0])
         row0_has_colspan = any(c.colspan > 1 for c in cell_rows[0])
@@ -399,8 +442,10 @@ def parse_ooxml_table(
             if len(cell_rows[1]) > len(cell_rows[0]) and all(len(c.text) <= 80 for c in cell_rows[1]):
                 header_row_count = 2
 
+    has_header = True
     if header_row_count == 0 and num_rows > 0:
-        header_row_count = 1
+        has_header = detect_table_has_header(grid, explicit_header=has_explicit_hdr)
+        header_row_count = 1 if has_header else 0
 
     for r_idx in range(min(header_row_count, num_rows)):
         for cell in cell_rows[r_idx]:
@@ -449,6 +494,7 @@ def parse_ooxml_table(
         num_rows=num_rows,
         num_cols=num_cols,
         header_row_count=header_row_count,
+        has_header=has_header,
         has_merges=has_merges,
         has_nested_table=has_nested_any,
         is_complex=is_complex,
@@ -464,6 +510,7 @@ def build_parsed_table_from_matrix(
     table_index: int = 0,
     max_gfm_cols: int = 12,
     check_boilerplate: bool = True,
+    page: int | None = None,
 ) -> ParsedTable:
     """Build a ParsedTable from a 2D cell matrix (e.g. from pdfplumber), unmerging None spanned cells."""
     if not raw_matrix:
@@ -532,6 +579,11 @@ def build_parsed_table_from_matrix(
                     )
                 )
 
+    has_header = detect_table_has_header(grid, explicit_header=False)
+    if not has_header and cell_rows:
+        for cell in cell_rows[0]:
+            cell.is_header = False
+
     complexity_reasons: list[str] = []
     if num_cols > max_gfm_cols:
         complexity_reasons.append(f"too_many_columns({num_cols}>{max_gfm_cols})")
@@ -552,7 +604,9 @@ def build_parsed_table_from_matrix(
         grid=grid,
         num_rows=num_rows,
         num_cols=num_cols,
-        header_row_count=1 if num_rows > 0 else 0,
+        header_row_count=(1 if (num_rows > 0 and has_header) else 0),
+        has_header=has_header,
+        page=page,
         has_merges=has_merges,
         has_nested_table=False,
         is_complex=bool(complexity_reasons),
@@ -571,7 +625,12 @@ def _escape_gfm_cell(text: str) -> str:
     return escaped.strip()
 
 
-def _render_gfm_chunk(header_row: list[str], data_rows: list[list[str]]) -> str:
+def _render_gfm_chunk(
+    header_row: list[str],
+    data_rows: list[list[str]],
+    *,
+    empty_header: bool = False,
+) -> str:
     num_cols = max(len(header_row), *(len(r) for r in data_rows)) if data_rows else len(header_row)
     if num_cols == 0:
         return ""
@@ -580,8 +639,13 @@ def _render_gfm_chunk(header_row: list[str], data_rows: list[list[str]]) -> str:
         padded = list(cells) + [""] * (num_cols - len(cells))
         return "| " + " | ".join(_escape_gfm_cell(c) for c in padded) + " |"
 
+    if empty_header:
+        hdr_line = "| " + " | ".join(" " for _ in range(num_cols)) + " |"
+    else:
+        hdr_line = fmt_row(header_row)
+
     lines = [
-        fmt_row(header_row),
+        hdr_line,
         "| " + " | ".join("---" for _ in range(num_cols)) + " |",
     ]
     for row in data_rows:
@@ -641,12 +705,19 @@ def render_table_markdown(
     if table.num_rows == 0 or table.num_cols == 0:
         return ""
 
+    headerless_prefix = ""
+    if not table.has_header:
+        if table.page is not None:
+            headerless_prefix = f"<!-- bang-khong-co-tieu-de trang {table.page} -->\n"
+        else:
+            headerless_prefix = "<!-- bang-khong-co-tieu-de -->\n"
+
     if table.is_complex:
         hdr_count = min(table.header_row_count, table.num_rows)
         body_indices = list(range(hdr_count, table.num_rows))
         full_html = _render_html_table_single(table)
         if len(body_indices) <= max_rows and estimate_tokens(full_html, chars_per_token) <= max_tokens:
-            return full_html
+            return headerless_prefix + full_html
         row_end_reach: dict[int, int] = {}
         for r_idx in body_indices:
             max_end = r_idx
@@ -671,22 +742,31 @@ def render_table_markdown(
         if current:
             chunks.append(current)
         if not chunks:
-            return full_html
+            return headerless_prefix + full_html
         rendered_parts = [_render_html_table_single(table, ch) for ch in chunks]
-        return "\n\n<!-- table-continuation -->\n\n".join(rendered_parts)
+        return headerless_prefix + "\n\n<!-- table-continuation -->\n\n".join(rendered_parts)
 
-    header_row = table.grid[0]
-    data_rows = table.grid[1:]
+    if table.has_header:
+        header_row = table.grid[0]
+        data_rows = table.grid[1:]
+        empty_hdr = False
+    else:
+        header_row = ["" for _ in range(table.num_cols)]
+        data_rows = table.grid
+        empty_hdr = True
+
     if not data_rows:
-        return _render_gfm_chunk(header_row, [])
+        return headerless_prefix + _render_gfm_chunk(header_row, [], empty_header=empty_hdr)
 
-    full_gfm = _render_gfm_chunk(header_row, data_rows)
+    full_gfm = _render_gfm_chunk(header_row, data_rows, empty_header=empty_hdr)
     if len(data_rows) <= max_rows and estimate_tokens(full_gfm, chars_per_token) <= max_tokens:
-        return full_gfm
+        return headerless_prefix + full_gfm
 
     chunks_rows: list[list[list[str]]] = []
     cur_rows: list[list[str]] = []
-    header_tokens = estimate_tokens(_render_gfm_chunk(header_row, []), chars_per_token)
+    header_tokens = estimate_tokens(
+        _render_gfm_chunk(header_row, [], empty_header=empty_hdr), chars_per_token
+    )
 
     for row in data_rows:
         candidate_rows = cur_rows + [row]
@@ -702,5 +782,5 @@ def render_table_markdown(
     if cur_rows:
         chunks_rows.append(cur_rows)
 
-    rendered = [_render_gfm_chunk(header_row, ch) for ch in chunks_rows]
-    return "\n\n<!-- table-continuation -->\n\n".join(rendered)
+    rendered = [_render_gfm_chunk(header_row, ch, empty_header=empty_hdr) for ch in chunks_rows]
+    return headerless_prefix + "\n\n<!-- table-continuation -->\n\n".join(rendered)

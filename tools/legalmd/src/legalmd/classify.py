@@ -128,6 +128,7 @@ RE_POINT = re.compile(r"^([a-zđ])\)(?:\[\d+\])?\s+(.+)$", re.DOTALL)
 RE_BULLET = re.compile(r"^(?:[-–—•▪◦●+])\s+(.+)$", re.DOTALL)
 RE_FOOTNOTE_INLINE = re.compile(r"^(?:Chú\s+thích|Ghi\s+chú)\s*:\s*(.+)$", re.IGNORECASE | re.DOTALL)
 RE_QUOTE_TRIGGER = re.compile(r"như\s+sau\s*:\s*$", re.IGNORECASE)
+RE_AMENDMENT_HINT = re.compile(r"\b(?:sửa\s+đổi|bổ\s+sung|thay\s+thế)\b", re.IGNORECASE)
 RE_QUOTE_INLINE_SPLIT = re.compile(
     r"^(.*?như\s+sau\s*:)\s*([“\"].*)$",
     re.IGNORECASE | re.DOTALL,
@@ -309,6 +310,9 @@ def classify_blocks(
     in_appendix = False
     in_consolidated_sources = False
     prev_article_num: tuple[int, str] | None = None
+    current_article_num: str | None = None
+    current_article_is_amendment = False
+    prev_para_text = ""
 
     # Quote mode state
     pending_quote = False
@@ -324,6 +328,25 @@ def classify_blocks(
 
         # Handle tables
         if isinstance(blk, TableBlock):
+            is_amending_context = bool(
+                (in_quote or pending_quote)
+                and (RE_AMENDMENT_HINT.search(prev_para_text) or current_article_is_amendment)
+            )
+            if is_amending_context and not in_quote:
+                page_suffix = f", page {blk.page}" if blk.page is not None else ""
+                loc_page = f".page[{blk.page}]" if blk.page is not None else ""
+                warnings.append(
+                    ConversionWarning(
+                        code="table_outside_quote_mode",
+                        message=(
+                            f"Table #{blk.table.index + 1} (Điều {current_article_num or '?'}{page_suffix}) "
+                            f"is inside an amending provision ('như sau:') and is NOT in quote_mode (blockquote '>'); "
+                            f"kept as normal table — review whether downstream chunking should tag it as amended-law content"
+                        ),
+                        location=f"article[{current_article_num or '?'}].table[{blk.table.index}]{loc_page}",
+                        snippet=prev_para_text[:120],
+                    )
+                )
             pending_quote = False
             result.append(
                 ClassifiedBlock(
@@ -331,7 +354,11 @@ def classify_blocks(
                     index=blk.index,
                     table=blk.table,
                     page=blk.page,
-                    page_end=blk.page,
+                    page_end=blk.page_end or blk.page,
+                    meta={
+                        "in_quote_mode": in_quote,
+                        "in_amending_provision": is_amending_context,
+                    },
                 )
             )
             i += 1
@@ -555,7 +582,10 @@ def classify_blocks(
                 seen_structure = True
                 seen_article = True
                 prev_article_num = cand_parsed
+                current_article_num = art_num_str
                 art_title, inline_body = _split_inline_article_body(blk, art_num_str, art_rest)
+                current_article_is_amendment = bool(RE_AMENDMENT_HINT.search(art_title))
+                prev_para_text = inline_body if inline_body else txt
                 result.append(
                     ClassifiedBlock(
                         kind=BlockKind.ARTICLE,
@@ -665,6 +695,7 @@ def classify_blocks(
         cblk.page = blk.page
         cblk.page_end = blk.page_end or blk.page
         result.append(cblk)
+        prev_para_text = txt
         if RE_QUOTE_TRIGGER.search(txt):
             pending_quote = True
         i += 1

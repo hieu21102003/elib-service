@@ -433,3 +433,293 @@ def test_allowed_article_gaps_and_repealed_article(tmp_path: Path) -> None:
     assert art_fail["details"]["allowed_gaps_applied"][0]["skipped_articles"] == ["3"]
     assert art_fail["details"]["errors"][0]["unallowed_missing"] == ["5"]
 
+
+def test_ten_ngan_in_frontmatter_h1_and_ngu_canh(tmp_path: Path) -> None:
+    """L1d-LITE B: ten_ngan appears in frontmatter, H1, and Ngữ cảnh; falls back to loai_van_ban when absent."""
+    from docx import Document
+    from conftest import add_para
+
+    docx_path = tmp_path / "TEST-0000-QH15.docx"
+    doc = Document()
+    add_para(doc, "Chương I", bold=True, center=True)
+    add_para(doc, "QUY ĐỊNH CHUNG", bold=True, center=True)
+    add_para(doc, "Mục 1. Phạm vi", bold=True, center=True)
+    add_para(doc, "Điều 1. Phạm vi điều chỉnh", bold=True)
+    add_para(doc, "1. Luật này quy định về hoạt động đường sắt.")
+    add_para(doc, "PHỤ LỤC I", bold=True, center=True)
+    add_para(doc, "DANH MỤC", bold=True, center=True)
+    add_para(doc, "Nội dung phụ lục.")
+    doc.save(str(docx_path))
+
+    # Case 1: ten_ngan == ten_van_ban ("Luật Đường sắt")
+    meta1 = tmp_path / "meta1.yaml"
+    meta1.write_text(
+        yaml.safe_dump(
+            {
+                "documents": [
+                    default_metadata(
+                        so_hieu="TEST/0000/QH15",
+                        loai_van_ban="Luật",
+                        ten_van_ban="Luật Đường sắt",
+                        ten_ngan="Luật Đường sắt",
+                    )
+                ]
+            },
+            allow_unicode=True,
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    out1 = tmp_path / "out1"
+    assert cli_main(["convert", str(docx_path), "--meta", str(meta1), "--out", str(out1)]) == 0
+    md1_file = out1 / "TEST-0000-QH15.md"
+    md1 = md1_file.read_text(encoding="utf-8")
+    assert "ten_ngan: Luật Đường sắt" in md1
+    assert "\n# Luật Đường sắt TEST/0000/QH15\n" in md1
+    assert "Ngữ cảnh: Luật Đường sắt TEST/0000/QH15 – Chương I – Mục 1 – Điều 1" in md1
+    assert "Ngữ cảnh: Luật Đường sắt TEST/0000/QH15 – Phụ lục I" in md1
+    assert validate_markdown(md1_file, source_path=docx_path).status == "PASS"
+
+    # Case 2: ten_ngan distinct from ten_van_ban (e.g. Nghị định with custom short name)
+    meta2 = tmp_path / "meta2.yaml"
+    meta2.write_text(
+        yaml.safe_dump(
+            {
+                "documents": [
+                    default_metadata(
+                        so_hieu="TEST/0000/QH15",
+                        loai_van_ban="Nghị định",
+                        ten_van_ban="Quy định chi tiết một số điều của Luật Đường sắt",
+                        ten_ngan="Nghị định hướng dẫn Luật Đường sắt",
+                    )
+                ]
+            },
+            allow_unicode=True,
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    out2 = tmp_path / "out2"
+    assert cli_main(["convert", str(docx_path), "--meta", str(meta2), "--out", str(out2)]) == 0
+    md2 = (out2 / "TEST-0000-QH15.md").read_text(encoding="utf-8")
+    assert "# Nghị định hướng dẫn Luật Đường sắt TEST/0000/QH15 — Quy định chi tiết một số điều của Luật Đường sắt" in md2
+    assert "Ngữ cảnh: Nghị định hướng dẫn Luật Đường sắt TEST/0000/QH15 – Chương I – Mục 1 – Điều 1" in md2
+
+    # Case 3: no ten_ngan -> fallback to loai_van_ban
+    meta3 = tmp_path / "meta3.yaml"
+    meta3.write_text(
+        yaml.safe_dump(
+            {
+                "documents": [
+                    default_metadata(
+                        so_hieu="TEST/0000/QH15",
+                        loai_van_ban="Luật",
+                        ten_van_ban="Luật Đường sắt",
+                    )
+                ]
+            },
+            allow_unicode=True,
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    out3 = tmp_path / "out3"
+    assert cli_main(["convert", str(docx_path), "--meta", str(meta3), "--out", str(out3)]) == 0
+    md3 = (out3 / "TEST-0000-QH15.md").read_text(encoding="utf-8")
+    assert "ten_ngan:" not in md3
+    assert "# Luật TEST/0000/QH15 — Luật Đường sắt" in md3
+    assert "Ngữ cảnh: Luật TEST/0000/QH15 – Chương I – Mục 1 – Điều 1" in md3
+
+
+def test_promote_normal_pass_and_reject_on_fail(tmp_path: Path, capsys) -> None:
+    """L1d-LITE C: normal promote copies 0-FAIL draft to data/normalized/ and rejects draft with any FAIL."""
+    raw_dir = tmp_path / "raw"
+    draft_dir = tmp_path / "draft"
+    norm_dir = tmp_path / "normalized"
+    report_dir = tmp_path / "reports"
+    meta_path = tmp_path / "documents.yaml"
+
+    docx_path = build_synthetic_comprehensive_docx(raw_dir / "TEST-0000-ND-CP.docx")
+    meta_path.write_text(
+        yaml.safe_dump({"documents": [default_metadata()]}, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    assert cli_main(["convert", str(docx_path), "--meta", str(meta_path), "--out", str(draft_dir)]) == 0
+
+    # 1. Clean draft -> promote succeeds
+    rc_ok = cli_main(
+        [
+            "promote",
+            "TEST/0000/NĐ-CP",
+            "--draft-dir",
+            str(draft_dir),
+            "--out-dir",
+            str(norm_dir),
+            "--raw-dir",
+            str(raw_dir),
+            "--report-dir",
+            str(report_dir),
+            "--meta",
+            str(meta_path),
+        ]
+    )
+    assert rc_ok == 0
+    promoted_file = norm_dir / "TEST-0000-ND-CP.md"
+    assert promoted_file.exists()
+    assert promoted_file.read_text(encoding="utf-8") == (draft_dir / "TEST-0000-ND-CP.md").read_text(encoding="utf-8")
+
+    # 2. Tamper draft to cause FAIL -> promote MUST reject
+    promoted_file.unlink()
+    draft_md = draft_dir / "TEST-0000-ND-CP.md"
+    draft_md.write_text(
+        draft_md.read_text(encoding="utf-8").replace("### Điều 2.", "### Điều 9."),
+        encoding="utf-8",
+    )
+    rc_fail = cli_main(
+        [
+            "promote",
+            "TEST/0000/NĐ-CP",
+            "--draft-dir",
+            str(draft_dir),
+            "--out-dir",
+            str(norm_dir),
+            "--raw-dir",
+            str(raw_dir),
+            "--report-dir",
+            str(report_dir),
+            "--meta",
+            str(meta_path),
+        ]
+    )
+    assert rc_fail == 1
+    assert not promoted_file.exists()
+    err_out = capsys.readouterr().err
+    assert "REJECTED" in err_out
+    assert "article_sequence" in err_out
+
+
+def test_promote_dev_allows_only_garbled_ocr_and_rejects_other_fails(tmp_path: Path, capsys) -> None:
+    """L1d-LITE C: promote --dev writes to dev_normalized/ with dev_only: true ONLY when sole FAIL is pdf_quality_check/garbled_ocr_page."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+    from test_pdf_pipeline import _register_viet_fonts
+
+    f_reg, f_bold, _ = _register_viet_fonts()
+    w, h = A4
+    raw_dir = tmp_path / "raw"
+    draft_dir = tmp_path / "draft"
+    norm_dir = tmp_path / "normalized"
+    dev_dir = tmp_path / "dev_normalized"
+    report_dir = tmp_path / "reports"
+    raw_dir.mkdir()
+
+    # Build synthetic 2-page PDF: page 1 clean Vietnamese, page 2 broken ASCII OCR (garbled_ocr_page)
+    pdf_path = raw_dir / "TEST-0000-ND-CP.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=A4)
+    c.setFont(f_bold, 13)
+    c.drawString(72, h - 80, "Điều 1. Quy định chung")
+    c.setFont(f_reg, 13)
+    c.drawString(72, h - 102, "1. Nghị định này quy định chi tiết thi hành Luật Đường sắt trên toàn quốc.")
+    c.drawString(72, h - 124, "2. Các cơ quan, tổ chức và cá nhân có trách nhiệm thực hiện đầy đủ.")
+    c.setFont(f_bold, 13)
+    c.drawString(72, h - 156, "Điều 2. Hiệu lực thi hành")
+    c.setFont(f_reg, 13)
+    c.drawString(72, h - 178, "1. Nghị định này có hiệu lực kể từ ngày ký ban hành.")
+    c.showPage()
+
+    # Page 2: broken ASCII OCR (0% Viet diacritics, >= 100 non-ws chars, >= 10 OCR garbage chars)
+    c.setFont(f_reg, 13)
+    c.drawString(72, h - 80, "2. Nay c6 hi~u l\\l'c thi hanh va ap d\\ng d6i vdi cac t6 ch\\c ca nh~n.")
+    c.drawString(72, h - 102, "Truong hqp co quan c6 th~m quy8n ti~p t\\c th~c hi~n c~p gi~y ch\\ng nh~n.")
+    c.drawString(72, h - 124, "Trong thoi h~n hai m\\oi b6n thang k~ t\\ ngay ban h~nh van b~n nay.")
+    c.showPage()
+    c.save()
+
+    meta_path = tmp_path / "documents.yaml"
+    meta_path.write_text(
+        yaml.safe_dump({"documents": [default_metadata()]}, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    assert cli_main(["convert", str(pdf_path), "--meta", str(meta_path), "--out", str(draft_dir)]) == 0
+
+    # 1. Normal promote (no --dev) MUST reject
+    rc_norm = cli_main(
+        [
+            "promote",
+            "TEST/0000/NĐ-CP",
+            "--draft-dir",
+            str(draft_dir),
+            "--out-dir",
+            str(norm_dir),
+            "--raw-dir",
+            str(raw_dir),
+            "--report-dir",
+            str(report_dir),
+            "--meta",
+            str(meta_path),
+        ]
+    )
+    assert rc_norm == 1
+    assert not (norm_dir / "TEST-0000-ND-CP.md").exists()
+
+    # 2. promote --dev MUST succeed (sole FAIL is pdf_quality_check/garbled_ocr_page)
+    rc_dev = cli_main(
+        [
+            "promote",
+            "TEST/0000/NĐ-CP",
+            "--dev",
+            "--draft-dir",
+            str(draft_dir),
+            "--dev-out-dir",
+            str(dev_dir),
+            "--raw-dir",
+            str(raw_dir),
+            "--report-dir",
+            str(report_dir),
+            "--meta",
+            str(meta_path),
+        ]
+    )
+    assert rc_dev == 0
+    dev_file = dev_dir / "TEST-0000-ND-CP.md"
+    assert dev_file.exists()
+    dev_text = dev_file.read_text(encoding="utf-8")
+    assert "dev_only: true" in dev_text
+    assert "dev_only_ly_do:" in dev_text
+    assert "pdf_quality_check" in dev_text
+    assert "garbled_ocr_page" in dev_text
+    # Ensure frontmatter schema itself validates cleanly on dev_file
+    dev_rep = validate_markdown(dev_file, source_path=pdf_path)
+    fm_chk = next(ch for ch in dev_rep.checks if ch.name == "frontmatter_schema")
+    assert fm_chk.level == "PASS", fm_chk
+
+    # 3. Introduce an extra blocking FAIL (article_sequence / khoan_numbers_preserved) -> promote --dev MUST REJECT!
+    dev_file.unlink()
+    draft_file = draft_dir / "TEST-0000-ND-CP.md"
+    draft_file.write_text(
+        draft_file.read_text(encoding="utf-8").replace("### Điều 2.", "### Điều 5."),
+        encoding="utf-8",
+    )
+    rc_dev_reject = cli_main(
+        [
+            "promote",
+            "TEST/0000/NĐ-CP",
+            "--dev",
+            "--draft-dir",
+            str(draft_dir),
+            "--dev-out-dir",
+            str(dev_dir),
+            "--raw-dir",
+            str(raw_dir),
+            "--report-dir",
+            str(report_dir),
+            "--meta",
+            str(meta_path),
+        ]
+    )
+    assert rc_dev_reject == 1
+    assert not dev_file.exists()
+    err_out = capsys.readouterr().err
+    assert "BLOCKING" in err_out
+    assert "article_sequence" in err_out
+

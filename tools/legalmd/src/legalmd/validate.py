@@ -175,6 +175,18 @@ def _check_frontmatter(fm: dict[str, Any] | None, err: str | None) -> CheckResul
     if "fixture" in fm and fm["fixture"] is not None and not isinstance(fm["fixture"], bool):
         errors.append("Field 'fixture' must be a boolean")
 
+    if "ten_ngan" in fm and fm["ten_ngan"] is not None:
+        if not isinstance(fm["ten_ngan"], str) or not fm["ten_ngan"].strip():
+            errors.append("Field 'ten_ngan' must be a non-empty string")
+
+    if "dev_only" in fm and fm["dev_only"] is not None and not isinstance(fm["dev_only"], bool):
+        errors.append("Field 'dev_only' must be a boolean")
+
+    if "dev_only_ly_do" in fm and fm["dev_only_ly_do"] is not None:
+        val = fm["dev_only_ly_do"]
+        if not (isinstance(val, str) or (isinstance(val, list) and all(isinstance(x, str) for x in val))):
+            errors.append("Field 'dev_only_ly_do' must be a string or list of strings")
+
     if errors:
         return CheckResult(
             "frontmatter_schema",
@@ -1049,8 +1061,8 @@ def _strip_markdown_for_preservation(body: str, so_hieu: str) -> str:
             i += 1
             continue
 
-        # Skip PDF table-review HTML comment markers
-        if s.startswith("<!-- bang-can-ra-soat"):
+        # Skip PDF/table review HTML comment markers
+        if s.startswith("<!-- bang-can-ra-soat") or s.startswith("<!-- bang-khong-co-tieu-de"):
             i += 1
             continue
 
@@ -1468,6 +1480,15 @@ def _check_pdf_outline_match(md_articles: list[str], outline: list[dict[str, Any
         f"PDF outline Điều list matches Markdown ({len(outline_articles)} articles)",
         {"count": len(outline_articles)},
     )
+
+
+def is_dev_only_allowed_failure(failure: dict[str, Any]) -> bool:
+    """Return True ONLY if a validation FAIL belongs to the pdf_quality_check / garbled_ocr_page group."""
+    if failure.get("name") != "pdf_quality_check":
+        return False
+    msg = str(failure.get("message", ""))
+    details = failure.get("details") or {}
+    return "garbled_ocr_page" in msg or bool(details.get("garbled_ocr_pages"))
 
 
 def validate_markdown(

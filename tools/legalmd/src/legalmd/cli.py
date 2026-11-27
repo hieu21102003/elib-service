@@ -1,13 +1,15 @@
-"""Command-line interface for legalmd (probe, convert, validate, review)."""
+"""Command-line interface for legalmd (probe, convert, validate, review, promote)."""
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import glob
 import html
 import json
 import random
 import re
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -26,7 +28,7 @@ from legalmd.extract_pdf import (
 from legalmd.render_md import RenderConfig, render_markdown
 from legalmd.tables import _render_html_table_single, render_table_markdown
 from legalmd.tree import ArticleNode, ClauseNode, DocumentTree, PointNode, build_tree
-from legalmd.validate import parse_frontmatter, validate_markdown
+from legalmd.validate import is_dev_only_allowed_failure, parse_frontmatter, validate_markdown
 
 
 def load_metadata_entries(meta_path: str | Path) -> list[dict[str, Any]]:
@@ -784,6 +786,131 @@ def cmd_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def _inject_dev_only_frontmatter(md_text: str, reasons: list[str]) -> str:
+    """Add dev_only: true and dev_only_ly_do to YAML frontmatter without altering Markdown body."""
+    fm, body, err = parse_frontmatter(md_text)
+    if err or fm is None:
+        raise ValueError(f"Cannot inject dev_only frontmatter: {err}")
+
+    updated_fm: dict[str, Any] = {}
+    for k, v in fm.items():
+        if isinstance(v, datetime.datetime):
+            updated_fm[k] = v.date().isoformat()
+        elif isinstance(v, datetime.date):
+            updated_fm[k] = v.isoformat()
+        else:
+            updated_fm[k] = v
+    updated_fm["dev_only"] = True
+    updated_fm["dev_only_ly_do"] = list(reasons)
+
+    dumped = yaml.safe_dump(
+        updated_fm,
+        allow_unicode=True,
+        sort_keys=False,
+        default_flow_style=False,
+        width=1000,
+    ).strip()
+    trailing = "\n" if md_text.endswith("\n") else ""
+    return f"---\n{dumped}\n---\n{body}{trailing}"
+
+
+def cmd_promote(args: argparse.Namespace) -> int:
+    slug = so_hieu_to_slug(args.so_hieu)
+    if args.from_file:
+        src_md = Path(args.from_file)
+    else:
+        draft_dir = Path(args.draft_dir)
+        src_md = draft_dir / f"{slug}.md"
+        if not src_md.exists() and draft_dir.exists():
+            matches = [p for p in draft_dir.glob("*.md") if p.stem.lower() == slug.lower()]
+            if matches:
+                src_md = matches[0]
+
+    if not src_md.exists():
+        print(
+            f"ERROR: Draft markdown not found for '{args.so_hieu}' (checked {src_md}). "
+            f"Use --draft-dir or --from to specify source.",
+            file=sys.stderr,
+        )
+        return 1
+
+    meta_entries: list[dict[str, Any]] = []
+    if args.meta and Path(args.meta).exists():
+        meta_entries = load_metadata_entries(args.meta)
+
+    md_text = src_md.read_text(encoding="utf-8")
+    fm, _, _ = parse_frontmatter(md_text)
+    doc_so_hieu = str(fm.get("so_hieu", args.so_hieu)).strip() if isinstance(fm, dict) else args.so_hieu
+    doc_slug = so_hieu_to_slug(doc_so_hieu)
+
+    raw_dir = Path(args.raw_dir) if args.raw_dir else None
+    source_path, priority_note = find_source_for_so_hieu(doc_so_hieu, raw_dir, meta_entries)
+    meta_entry = _find_meta_entry_for_so_hieu(doc_so_hieu, meta_entries)
+    allowed_gaps = meta_entry.get("allowed_article_gaps") if meta_entry else None
+
+    report = validate_markdown(
+        src_md,
+        source_path=source_path,
+        max_tokens=args.max_tokens,
+        chars_per_token=args.chars_per_token,
+        allowed_article_gaps=allowed_gaps,
+    )
+    if priority_note:
+        report.metrics["source_priority_note"] = priority_note
+
+    report_dir = Path(args.report_dir)
+    report_path = report.save_json(report_dir / f"{doc_slug}.json")
+
+    if not args.dev:
+        if report.failures:
+            print(
+                f"[REJECTED] Cannot promote '{doc_so_hieu}' to {args.out_dir}: "
+                f"{len(report.failures)} FAIL(s) (report={report_path})",
+                file=sys.stderr,
+            )
+            for f in report.failures:
+                print(f"  [FAIL] {f['name']}: {f['message']}", file=sys.stderr)
+            return 1
+
+        out_dir = Path(args.out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dest = out_dir / f"{doc_slug}.md"
+        if src_md.resolve() != dest.resolve():
+            shutil.copy2(src_md, dest)
+        print(
+            f"[PROMOTED] {src_md} -> {dest} "
+            f"(so_hieu={doc_so_hieu}, fails=0, warns={len(report.warnings)}, report={report_path})"
+        )
+        return 0
+
+    # --dev promotion: allowed ONLY when all FAILs belong to pdf_quality_check / garbled_ocr_page
+    disallowed = [f for f in report.failures if not is_dev_only_allowed_failure(f)]
+    if disallowed:
+        print(
+            f"[REJECTED] Cannot promote '{doc_so_hieu}' with --dev: "
+            f"{len(disallowed)} blocking FAIL(s) outside pdf_quality_check/garbled_ocr_page (report={report_path})",
+            file=sys.stderr,
+        )
+        for f in report.failures:
+            tag = "ALLOWED_DEV" if is_dev_only_allowed_failure(f) else "BLOCKING"
+            print(f"  [FAIL:{tag}] {f['name']}: {f['message']}", file=sys.stderr)
+        return 1
+
+    reasons = [f"{f['name']}: {f['message']}" for f in report.failures]
+    dev_md = _inject_dev_only_frontmatter(md_text, reasons)
+    dev_out_dir = Path(args.dev_out_dir)
+    dev_out_dir.mkdir(parents=True, exist_ok=True)
+    dest = dev_out_dir / f"{doc_slug}.md"
+    dest.write_text(dev_md, encoding="utf-8")
+    print(
+        f"[PROMOTED:DEV] {src_md} -> {dest} "
+        f"(so_hieu={doc_so_hieu}, dev_only=true, dev_fails={len(report.failures)}, warns={len(report.warnings)}, report={report_path})"
+    )
+    for r in reasons:
+        print(f"  [DEV_ONLY_LY_DO] {r}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="legalmd",
@@ -832,6 +959,45 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--max-tokens", type=int, default=1200, help="Token threshold")
     p_rev.add_argument("--chars-per-token", type=float, default=3.5, help="Chars per token estimate")
     p_rev.set_defaults(func=cmd_review)
+
+    # promote
+    p_prom = sub.add_parser(
+        "promote",
+        help="Validate and promote a draft .md to data/normalized/ (or data/dev_normalized/ with --dev)",
+    )
+    p_prom.add_argument("so_hieu", help="Document number (e.g. '95/2025/QH15') or slug")
+    p_prom.add_argument(
+        "--dev",
+        action="store_true",
+        help="Allow promotion to data/dev_normalized/ with dev_only: true when ONLY pdf_quality_check/garbled_ocr_page FAILs remain",
+    )
+    p_prom.add_argument(
+        "--draft-dir",
+        default="data/reports/draft_normalized",
+        help="Directory containing converted draft .md files (default: data/reports/draft_normalized)",
+    )
+    p_prom.add_argument(
+        "--from",
+        dest="from_file",
+        default=None,
+        help="Explicit path to source draft .md file (overrides --draft-dir)",
+    )
+    p_prom.add_argument(
+        "--out-dir",
+        default="data/normalized",
+        help="Target directory for clean promoted .md files (default: data/normalized)",
+    )
+    p_prom.add_argument(
+        "--dev-out-dir",
+        default="data/dev_normalized",
+        help="Target directory for --dev promoted .md files (default: data/dev_normalized)",
+    )
+    p_prom.add_argument("--raw-dir", default="data/raw", help="Directory containing source .docx/.pdf files")
+    p_prom.add_argument("--report-dir", default="data/reports", help="Directory to write JSON validation report")
+    p_prom.add_argument("--meta", default="metadata/documents.yaml", help="Path to metadata/documents.yaml")
+    p_prom.add_argument("--max-tokens", type=int, default=1200, help="Token threshold")
+    p_prom.add_argument("--chars-per-token", type=float, default=3.5, help="Chars per token estimate")
+    p_prom.set_defaults(func=cmd_promote)
 
     return parser
 

@@ -1,5 +1,6 @@
-# Raw input documents (copyrighted / large) and generated validation/review reports
+# Raw input documents (copyrighted / large), dev-only outputs, and generated validation/review reports
 data/raw/
+data/dev_normalized/
 data/reports/
 
 # Python build & virtual environment artifacts

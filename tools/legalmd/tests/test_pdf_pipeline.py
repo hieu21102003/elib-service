@@ -632,3 +632,211 @@ def test_pdf_footnote_heavy_page_uses_doc_body_size_and_keeps_repeating_fn_botto
 
     rep = validate_markdown(md_file, source_path=pdf_path)
     assert rep.status == "PASS", rep.to_dict()
+
+
+def test_pdf_table_cell_hard_wrap_joined_and_true_para_br_kept(tmp_path: Path) -> None:
+    """L1d-LITE A: hard-wrapped lines inside PDF table cell join with space (no <br>); true paragraph gap keeps <br>."""
+    f_reg, f_bold, _ = _register_viet_fonts()
+    w, h = A4
+    pdf_path = tmp_path / "TEST-0000-ND-CP.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=A4)
+
+    c.setFont(f_bold, 13)
+    c.drawString(72, h - 80, "Điều 1. Bảng quy định chi tiết")
+    c.setFont(f_reg, 13)
+    c.drawString(72, h - 102, "1. Danh mục chi tiết quy định như sau:")
+
+    # Bordered 3-col x 2-row table (row 0 = header, row 1 = multi-line wrapped cell + 2-paragraph bullet cell)
+    tbl_top = h - 120
+    col_xs = [72, 130, 340, 525]
+    row_ys = [tbl_top, tbl_top - 26, tbl_top - 115]
+    c.setLineWidth(0.6)
+    for ry in row_ys:
+        c.line(col_xs[0], ry, col_xs[-1], ry)
+    for cx in col_xs:
+        c.line(cx, row_ys[0], cx, row_ys[-1])
+
+    # Row 0: real header
+    c.setFont(f_bold, 12)
+    c.drawString(col_xs[0] + 6, row_ys[0] - 17, "STT")
+    c.drawString(col_xs[1] + 6, row_ys[0] - 17, "Tên dịch vụ")
+    c.drawString(col_xs[2] + 6, row_ys[0] - 17, "Thẩm quyền")
+
+    # Row 1:
+    # Col 1 has 3 hard-wrapped lines (tight leading = 14.5pt -> gap ~2.5pt)
+    # Col 2 has 2 paragraphs separated by extra vertical gap (~10pt), with paragraph 2 wrapping tightly (gap ~2.5pt)
+    c.setFont(f_reg, 12)
+    c.drawString(col_xs[0] + 6, row_ys[1] - 20, "1")
+    c.drawString(col_xs[1] + 6, row_ys[1] - 18, "Phí sử dụng kết cấu hạ tầng")
+    c.drawString(col_xs[1] + 6, row_ys[1] - 32.5, "đường sắt quốc gia do Nhà")
+    c.drawString(col_xs[1] + 6, row_ys[1] - 47.0, "nước đầu tư và quản lý")
+
+    c.drawString(col_xs[2] + 6, row_ys[1] - 18, "- Bộ Tài chính định giá tối đa")
+    # True paragraph break (+24pt baseline -> ~12pt gap!)
+    c.drawString(col_xs[2] + 6, row_ys[1] - 42, "- Các cơ quan, tổ chức ở")
+    # Tight wrapped continuation (+14.5pt baseline -> ~2.5pt gap!)
+    c.drawString(col_xs[2] + 6, row_ys[1] - 56.5, "trung ương định giá cụ thể")
+
+    c.showPage()
+    c.save()
+
+    meta_path = tmp_path / "documents.yaml"
+    meta_path.write_text(
+        yaml.safe_dump({"documents": [default_metadata()]}, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    assert cli_main(["convert", str(pdf_path), "--meta", str(meta_path), "--out", str(out_dir)]) == 0
+    md_file = out_dir / "TEST-0000-ND-CP.md"
+    md_text = md_file.read_text(encoding="utf-8")
+
+    # Hard-wrapped cell joined cleanly with space (NO <br>!)
+    assert "| 1 | Phí sử dụng kết cấu hạ tầng đường sắt quốc gia do Nhà nước đầu tư và quản lý |" in md_text
+    # True paragraph gap preserves <br>, while wrapped second paragraph joins with space!
+    assert "- Bộ Tài chính định giá tối đa<br>- Các cơ quan, tổ chức ở trung ương định giá cụ thể |" in md_text
+
+    rep = validate_markdown(md_file, source_path=pdf_path)
+    assert rep.status == "PASS", rep.to_dict()
+
+
+def test_pdf_headerless_table_and_amending_outside_quote_mode_warn(tmp_path: Path) -> None:
+    """L1d-LITE A: headerless table emits empty GFM header '|   |   |   |', HTML comment, and WARNs (including outside quote_mode)."""
+    f_reg, f_bold, _ = _register_viet_fonts()
+    w, h = A4
+    pdf_path = tmp_path / "TEST-0000-ND-CP.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=A4)
+
+    c.setFont(f_bold, 13)
+    c.drawString(72, h - 80, "Điều 1. Sửa đổi, bổ sung phụ lục của luật có liên quan")
+    c.setFont(f_reg, 13)
+    c.drawString(72, h - 102, "1. Sửa đổi, bổ sung tiểu mục 3 của Luật Phí và lệ phí như sau:")
+
+    # Bordered table with NO header row (row 0 starts with item number "3")
+    tbl_top = h - 120
+    col_xs = [72, 130, 380, 525]
+    row_ys = [tbl_top, tbl_top - 26, tbl_top - 52, tbl_top - 78]
+    c.setLineWidth(0.6)
+    for ry in row_ys:
+        c.line(col_xs[0], ry, col_xs[-1], ry)
+    for cx in col_xs:
+        c.line(cx, row_ys[0], cx, row_ys[-1])
+
+    rows_data = [
+        ["3", "Phí thuộc lĩnh vực đường sắt", ""],
+        ["3.1", "Phí sử dụng kết cấu hạ tầng đường sắt", "Bộ Tài chính"],
+        ["3.2", "Phí sát hạch lái tàu", "Bộ Tài chính"],
+    ]
+    for r_i, row in enumerate(rows_data):
+        c.setFont(f_bold if r_i == 0 else f_reg, 12)
+        ty = row_ys[r_i] - 17
+        for c_i, val in enumerate(row):
+            if val:
+                c.drawString(col_xs[c_i] + 6, ty, val)
+
+    c.showPage()
+    c.save()
+
+    meta_path = tmp_path / "documents.yaml"
+    meta_path.write_text(
+        yaml.safe_dump({"documents": [default_metadata()]}, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    assert cli_main(["convert", str(pdf_path), "--meta", str(meta_path), "--out", str(out_dir)]) == 0
+    md_file = out_dir / "TEST-0000-ND-CP.md"
+    md_text = md_file.read_text(encoding="utf-8")
+
+    # Empty GFM header + comment + row 0 kept as data row
+    expected_header_block = (
+        "<!-- bang-khong-co-tieu-de trang 1 -->\n"
+        "|   |   |   |\n"
+        "| --- | --- | --- |\n"
+        "| 3 | Phí thuộc lĩnh vực đường sắt |  |"
+    )
+    assert expected_header_block in md_text, md_text
+
+    rep = validate_markdown(md_file, source_path=pdf_path)
+    assert rep.failures == [], rep.to_dict()
+    assert rep.metrics["md_table_count"] == 1
+    assert rep.metrics["content_preservation"]["min_ratio"] >= 0.99
+
+    conv_warn = next(ch for ch in rep.checks if ch.name == "conversion_warnings")
+    codes = {w["code"] for w in conv_warn.details["warnings"]}
+    assert "bang_khong_co_tieu_de" in codes
+    assert "table_outside_quote_mode" in codes
+
+
+def test_pdf_multipage_table_with_repeating_header_deduplicated(tmp_path: Path) -> None:
+    """L1d-LITE A: multi-page PDF table with repeating column header merges cleanly into 1 GFM table without duplicate header row."""
+    f_reg, f_bold, _ = _register_viet_fonts()
+    w, h = A4
+    pdf_path = tmp_path / "TEST-0000-ND-CP.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=A4)
+
+    def draw_table_part(start_y: float, rows: list[list[str]], bold_first: bool = True) -> None:
+        col_xs = [72, 130, 380, 525]
+        row_h = 26
+        row_ys = [start_y - i * row_h for i in range(len(rows) + 1)]
+        c.setLineWidth(0.6)
+        for ry in row_ys:
+            c.line(col_xs[0], ry, col_xs[-1], ry)
+        for cx in col_xs:
+            c.line(cx, row_ys[0], cx, row_ys[-1])
+        for r_i, row in enumerate(rows):
+            c.setFont(f_bold if (bold_first and r_i == 0) else f_reg, 12)
+            ty = row_ys[r_i] - 17
+            for c_i, val in enumerate(row):
+                c.drawString(col_xs[c_i] + 6, ty, val)
+
+    # Page 1: Điều 1 + first half of table at bottom of page
+    c.setFont(f_bold, 13)
+    c.drawString(72, h - 80, "Điều 1. Danh mục tuyến đường sắt")
+    c.setFont(f_reg, 13)
+    c.drawString(72, h - 102, "1. Danh mục chi tiết các tuyến đường sắt như sau:")
+    draw_table_part(
+        h - 130,
+        [
+            ["STT", "Tên tuyến đường sắt", "Cấp kỹ thuật"],
+            ["1", "Tuyến đường sắt Bắc Nam", "Cấp I"],
+            ["2", "Tuyến đường sắt Hà Nội Hải Phòng", "Cấp II"],
+        ],
+    )
+    c.showPage()
+
+    # Page 2: continuation of same table with REPEATED header row!
+    draw_table_part(
+        h - 80,
+        [
+            ["STT", "Tên tuyến đường sắt", "Cấp kỹ thuật"],
+            ["3", "Tuyến đường sắt Hà Nội Lào Cai", "Cấp II"],
+            ["4", "Tuyến đường sắt Yên Viên Cái Lân", "Cấp II"],
+        ],
+    )
+    c.setFont(f_bold, 13)
+    c.drawString(72, h - 240, "Điều 2. Hiệu lực thi hành")
+    c.setFont(f_reg, 13)
+    c.drawString(72, h - 262, "Nghị định này có hiệu lực từ ngày ký ban hành.")
+    c.showPage()
+    c.save()
+
+    meta_path = tmp_path / "documents.yaml"
+    meta_path.write_text(
+        yaml.safe_dump({"documents": [default_metadata()]}, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    assert cli_main(["convert", str(pdf_path), "--meta", str(meta_path), "--out", str(out_dir)]) == 0
+    md_file = out_dir / "TEST-0000-ND-CP.md"
+    md_text = md_file.read_text(encoding="utf-8")
+
+    # Header appears ONLY ONCE; all 4 data rows appear in one merged table
+    assert md_text.count("| STT | Tên tuyến đường sắt | Cấp kỹ thuật |") == 1, md_text
+    assert "| 1 | Tuyến đường sắt Bắc Nam | Cấp I |" in md_text
+    assert "| 2 | Tuyến đường sắt Hà Nội Hải Phòng | Cấp II |" in md_text
+    assert "| 3 | Tuyến đường sắt Hà Nội Lào Cai | Cấp II |" in md_text
+    assert "| 4 | Tuyến đường sắt Yên Viên Cái Lân | Cấp II |" in md_text
+
+    rep = validate_markdown(md_file, source_path=pdf_path)
+    assert rep.status == "PASS", rep.to_dict()
+    assert rep.metrics["md_table_count"] == 1
+    assert rep.metrics["content_preservation"]["min_ratio"] >= 0.99

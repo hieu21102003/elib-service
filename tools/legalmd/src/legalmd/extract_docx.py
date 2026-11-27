@@ -82,6 +82,7 @@ class TableBlock:
     index: int
     table: ParsedTable
     page: int | None = None
+    page_end: int | None = None
     bbox: tuple[float, float, float, float] | None = None
     block_type: str = "table"
 
@@ -896,6 +897,18 @@ def extract_docx(path: str | Path, max_gfm_cols: int = 12) -> ExtractedDoc:
                 boilerplate_tables += 1
             else:
                 content_tables += 1
+                if not parsed_tbl.has_header and parsed_tbl.grid:
+                    warnings.append(
+                        ConversionWarning(
+                            code="bang_khong_co_tieu_de",
+                            message=(
+                                f"Table #{parsed_tbl.index + 1} has no detected header row "
+                                f"(row 0 appears to be data); emitted empty GFM header row"
+                            ),
+                            location=f"table[{parsed_tbl.index}]",
+                            snippet=" | ".join(parsed_tbl.grid[0])[:100],
+                        )
+                    )
             blocks.append(TableBlock(index=block_idx, table=parsed_tbl))
             table_idx += 1
             block_idx += 1

@@ -660,7 +660,83 @@ def _find_footnote_separator_y(page: Any, page_height: float, page_width: float)
     return min(candidates) if candidates else None
 
 
-def _detect_tables_on_page(page: Any, table_index_start: int) -> list[tuple[tuple[float, float, float, float], list[list[str | None]]]]:
+def _extract_table_matrix_from_cells(
+    page: Any,
+    table_obj: Any,
+    page_num: int,
+) -> list[list[str | None]]:
+    """Extract a 2D cell matrix using char bboxes so hard-wrapped lines join with spaces and only true paragraph gaps keep '\\n'."""
+    page_chars = page.chars or []
+    rows_obj = getattr(table_obj, "rows", None)
+    if not rows_obj:
+        return table_obj.extract() or []
+
+    cell_line_grid: list[list[tuple[list[_PdfLine], float] | None]] = []
+    all_cell_sizes: list[float] = []
+    all_gaps: list[float] = []
+
+    for row in rows_obj:
+        row_entries: list[tuple[list[_PdfLine], float] | None] = []
+        for cell_bbox in row.cells:
+            if cell_bbox is None:
+                row_entries.append(None)
+                continue
+            cx0, ctop, cx1, cbot = (float(v) for v in cell_bbox)
+            cchars = [
+                c
+                for c in page_chars
+                if cx0 - 1.0 <= (float(c["x0"]) + float(c["x1"])) / 2.0 <= cx1 + 1.0
+                and ctop - 1.0 <= (float(c["top"]) + float(c["bottom"])) / 2.0 <= cbot + 1.0
+            ]
+            non_ws_sizes = [float(c["size"]) for c in cchars if c.get("text", "").strip()]
+            cell_sz = statistics.median(non_ws_sizes) if non_ws_sizes else 12.0
+            if non_ws_sizes:
+                all_cell_sizes.append(cell_sz)
+            clines = _group_chars_into_lines(cchars, page_num, max(1.0, cx1 - cx0), cell_sz)
+            for k in range(1, len(clines)):
+                g = clines[k].top - clines[k - 1].bottom
+                if 0.0 <= g <= 25.0:
+                    all_gaps.append(g)
+            row_entries.append((clines, cell_sz))
+        cell_line_grid.append(row_entries)
+
+    table_font_size = statistics.median(all_cell_sizes) if all_cell_sizes else 12.0
+    wrapped_gaps = [g for g in all_gaps if 0.0 <= g <= 0.42 * table_font_size]
+    normal_gap = statistics.median(wrapped_gaps) if wrapped_gaps else 0.25 * table_font_size
+
+    matrix: list[list[str | None]] = []
+    for row_entries in cell_line_grid:
+        row_texts: list[str | None] = []
+        for entry in row_entries:
+            if entry is None:
+                row_texts.append(None)
+                continue
+            clines, cell_sz = entry
+            if not clines:
+                row_texts.append("")
+                continue
+            para_thresh = max(normal_gap * 1.6, normal_gap + 2.5, 0.45 * cell_sz)
+            paragraphs: list[str] = []
+            cur_para: list[str] = [clines[0].text]
+            for k in range(1, len(clines)):
+                vgap = clines[k].top - clines[k - 1].bottom
+                if vgap > para_thresh:
+                    paragraphs.append(normalize_unicode(" ".join(cur_para)))
+                    cur_para = [clines[k].text]
+                else:
+                    cur_para.append(clines[k].text)
+            if cur_para:
+                paragraphs.append(normalize_unicode(" ".join(cur_para)))
+            row_texts.append("\n".join(p for p in paragraphs if p))
+        matrix.append(row_texts)
+    return matrix
+
+
+def _detect_tables_on_page(
+    page: Any,
+    table_index_start: int,
+    page_num: int = 1,
+) -> list[tuple[tuple[float, float, float, float], list[list[str | None]]]]:
     """Detect real bordered tables on a PDF page, ignoring white-filled unstroked paragraph rects."""
     def _keep_visible(obj: dict[str, Any]) -> bool:
         if obj.get("object_type") == "rect":
@@ -672,7 +748,7 @@ def _detect_tables_on_page(page: Any, table_index_start: int) -> list[tuple[tupl
     found = filtered.find_tables()
     accepted: list[tuple[tuple[float, float, float, float], list[list[str | None]]]] = []
     for t in found:
-        matrix = t.extract()
+        matrix = _extract_table_matrix_from_cells(page, t, page_num=page_num)
         if not matrix:
             continue
         num_cols = max((len(r) for r in matrix), default=0)
@@ -807,7 +883,7 @@ def extract_pdf(
             pw = float(page.width)
             ph = float(page.height)
             chars = page.chars or []
-            tables_raw = _detect_tables_on_page(page, table_index_start=0)
+            tables_raw = _detect_tables_on_page(page, table_index_start=0, page_num=p_idx)
             table_bboxes = [tb[0] for tb in tables_raw]
             non_table_chars = [c for c in chars if not _char_in_bboxes(c, table_bboxes)]
             fn_sep_y = _find_footnote_separator_y(page, ph, pw)
@@ -1149,24 +1225,42 @@ def extract_pdf(
                 flush_para_group(cur_grp)
                 cur_grp = []
                 bbox, matrix = payload
-                # Check cross-page table continuation: previous block was a TableBlock on page pno-1 with same column count
+                # Check cross-page table continuation: previous block was a TableBlock ending on page pno-1 with same column count
                 if (
                     raw_blocks
                     and isinstance(raw_blocks[-1], TableBlock)
-                    and raw_blocks[-1].page == pno - 1
+                    and (raw_blocks[-1].page_end or raw_blocks[-1].page) == pno - 1
                     and raw_blocks[-1].table.num_cols == max((len(r) for r in matrix), default=0)
                     and raw_blocks[-1].bbox is not None
                     and abs(raw_blocks[-1].bbox[0] - bbox[0]) < 25.0
                 ):
                     prev_tb = raw_blocks[-1]
-                    prev_rows = [[c.text for c in r] for r in prev_tb.table.rows]
-                    merged_matrix = prev_rows + matrix
+                    prev_raw_matrix: list[list[str | None]] = getattr(
+                        prev_tb,
+                        "_pdf_raw_matrix",
+                        [[c.text for c in r] for r in prev_tb.table.rows],
+                    )
+                    append_rows = list(matrix)
+                    # Deduplicate repeating table header row across page break when table has a real header
+                    if prev_tb.table.has_header and prev_tb.table.grid and append_rows:
+                        prev_hdr = [normalize_unicode(c).lower() for c in prev_tb.table.grid[0]]
+                        cur_first = [normalize_unicode(c or "").lower() for c in append_rows[0]]
+                        if len(cur_first) == len(prev_hdr) and cur_first == prev_hdr:
+                            record_drop(
+                                "repeated_table_header",
+                                " ".join(c for c in append_rows[0] if c),
+                            )
+                            append_rows = append_rows[1:]
+                    merged_matrix = prev_raw_matrix + append_rows
                     prev_tb.table = build_parsed_table_from_matrix(
                         merged_matrix,
                         table_index=prev_tb.table.index,
                         max_gfm_cols=max_gfm_cols,
                         check_boilerplate=True,
+                        page=prev_tb.page,
                     )
+                    prev_tb.page_end = pno
+                    prev_tb._pdf_raw_matrix = merged_matrix  # type: ignore[attr-defined]
                     continue
 
                 parsed_tbl = build_parsed_table_from_matrix(
@@ -1174,13 +1268,22 @@ def extract_pdf(
                     table_index=table_idx,
                     max_gfm_cols=max_gfm_cols,
                     check_boilerplate=True,
+                    page=pno,
                 )
                 if parsed_tbl.is_boilerplate:
                     boilerplate_tables += 1
                     record_drop("boilerplate_table", parsed_tbl.raw_text)
                 else:
                     content_tables += 1
-                raw_blocks.append(TableBlock(index=block_idx, table=parsed_tbl, page=pno, bbox=bbox))
+                tb_obj = TableBlock(
+                    index=block_idx,
+                    table=parsed_tbl,
+                    page=pno,
+                    page_end=pno,
+                    bbox=bbox,
+                )
+                tb_obj._pdf_raw_matrix = list(matrix)  # type: ignore[attr-defined]
+                raw_blocks.append(tb_obj)
                 table_idx += 1
                 block_idx += 1
                 continue
@@ -1293,12 +1396,26 @@ def extract_pdf(
         else:
             merged_blocks.append(blk)
 
-    # Re-index blocks & attach FootnoteRef objects + check footnote reference/orphan integrity
+    # Re-index blocks & attach FootnoteRef objects + check footnote reference/orphan integrity & headerless tables
     referenced_fn_nums: set[str] = set()
     appendix_pages_set: set[int] = set()
     in_app_scan = False
     for idx_m, blk in enumerate(merged_blocks):
         blk.index = idx_m
+        if isinstance(blk, TableBlock):
+            if not blk.table.is_boilerplate and not blk.table.has_header and blk.table.grid:
+                warnings.append(
+                    ConversionWarning(
+                        code="bang_khong_co_tieu_de",
+                        message=(
+                            f"Table #{blk.table.index + 1} on page {blk.page} has no detected header row "
+                            f"(row 0 appears to be data); emitted empty GFM header row"
+                        ),
+                        location=f"page[{blk.page}].table[{blk.table.index}]",
+                        snippet=" | ".join(blk.table.grid[0])[:100],
+                    )
+                )
+            continue
         if isinstance(blk, ParagraphBlock):
             if RE_APPENDIX.match(blk.text) and len(blk.text) <= 200:
                 in_app_scan = True

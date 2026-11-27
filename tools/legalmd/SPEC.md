@@ -43,6 +43,8 @@ documents:
     fixture: true
     loai_van_ban: "Nghị định"
     ten_van_ban: "Văn bản kiểm thử tổng hợp"
+    # Tùy chọn: tên ngắn hiển thị trong H1 và dòng Ngữ cảnh (vd "Luật Đường sắt")
+    ten_ngan: "Nghị định kiểm thử"
     co_quan_ban_hanh: "Cơ quan kiểm thử"
     ngay_ban_hanh: "2026-01-01"
     ngay_hieu_luc: "2026-01-01"
@@ -71,6 +73,7 @@ Bắt đầu từ dòng 1, bao quanh bởi `---`:
 | `so_hieu` | Có | `string` không rỗng | Ví dụ: `"TEST/0000/NĐ-CP"` (fixture) hoặc số hiệu thật |
 | `loai_van_ban` | Có | `string` không rỗng | Ví dụ: `"Luật"`, `"Nghị định"`, `"Thông tư"` |
 | `ten_van_ban` | Có | `string` không rỗng | Tên chính thức của văn bản |
+| `ten_ngan` | Tùy chọn | `string` không rỗng | Tên ngắn hiển thị trong H1 và `Ngữ cảnh:` (vd `"Luật Đường sắt"`; Nghị định dùng tên ngắn tự đặt) |
 | `ngay_ban_hanh` | Có | `string` (`YYYY-MM-DD`) | Ngày ban hành theo ISO 8601 |
 | `trang_thai` | Có | Enum 4 giá trị | `con_hieu_luc`, `het_hieu_luc_mot_phan`, `het_hieu_luc`, `chua_co_hieu_luc` |
 | `co_quan_ban_hanh` | Tùy chọn | `string` | Cơ quan ban hành |
@@ -80,6 +83,17 @@ Bắt đầu từ dòng 1, bao quanh bởi `---`:
 | `nguon` | Tùy chọn | `string` | Ánh xạ từ `nguon_url` (hoặc `nguon`) trong `documents.yaml` |
 | `bi_danh` | Tùy chọn | `list[string]` | Tên gọi tắt / bí danh phục vụ truy xuất RAG |
 | `fixture` | Tùy chọn | `boolean` | Gắn `true` cho văn bản kiểm thử; bước ingest **PHẢI từ chối** |
+| `dev_only` | Tùy chọn | `boolean` | Gắn `true` bởi `legalmd promote --dev` khi ghi vào `data/dev_normalized/` |
+| `dev_only_ly_do` | Tùy chọn | `list[string]` | Danh sách FAIL thuộc nhóm `pdf_quality_check`/`garbled_ocr_page` khiến file chỉ dùng cho dev |
+
+### 3.4. Quy trình `promote` & cách ly `data/dev_normalized/` (BẮT BUỘC cho bước ingest)
+
+- **`data/normalized/`** (được commit): chỉ chứa văn bản đã kiểm chứng đạt **0 FAIL** thông qua `legalmd promote <so_hieu>`.
+- **`data/dev_normalized/`** (nằm trong `.gitignore`, **không** commit): chỉ chứa văn bản được đưa lên bằng `legalmd promote <so_hieu> --dev` khi **mọi** FAIL còn lại đều thuộc nhóm `pdf_quality_check`/`garbled_ocr_page` (từ chối `--dev` nếu còn bất kỳ FAIL nào khác như `article_sequence`, `clause_sequence`, `khoan_numbers_preserved`, `content_preservation`, `pdf_content_preservation`, `frontmatter_schema`...). File trong `data/dev_normalized/` luôn được gắn `dev_only: true` và `dev_only_ly_do` trong frontmatter.
+- **Hợp đồng bắt buộc cho bước ingest (RAG ingestion):**
+  1. Mặc định bước ingest **CHỈ** đọc thư mục `data/normalized/` và **từ chối** mọi file có `dev_only: true`.
+  2. Chỉ được đọc `data/dev_normalized/` khi thỏa đồng thời cả hai điều kiện: truyền **cờ rõ ràng** (ví dụ `--include-dev-only`) **VÀ** đặt biến môi trường `ELIB_ALLOW_DEV_ONLY=1`.
+  3. **BẮT BUỘC từ chối** (fail-fast) việc đọc `data/dev_normalized/` hoặc file có `dev_only: true` khi `NODE_ENV=production` (bất kể cờ hay `ELIB_ALLOW_DEV_ONLY`).
 
 Trong `documents.yaml`, hỗ trợ thêm các trường điều phối nguồn (không xuất ra frontmatter):
 - `file_nguon` (hoặc `raw_file`): tên file `.docx`/`.pdf` nguồn trong `data/raw/` khi tên file không theo slug `so_hieu` (ví dụ `75-vbhn-vpqh.pdf` cho `95/2025/QH15`). Nếu cùng `so_hieu` có cả `.docx` và `.pdf`, pipeline ưu tiên `.docx` và ghi chú vào báo cáo.
@@ -91,7 +105,7 @@ Trong `documents.yaml`, hỗ trợ thêm các trường điều phối nguồn (
 
 | Cấp | Thành phần | Mẫu chuẩn | Ví dụ |
 | --- | --- | --- | --- |
-| `#` (H1) | Tiêu đề văn bản | `# <Loại> <số hiệu> — <tên>` | `# Nghị định TEST/0000/NĐ-CP — Quy định chi tiết...` |
+| `#` (H1) | Tiêu đề văn bản | `# <ten_ngan hoặc Loại> <số hiệu> — <tên>` (rút gọn `# <ten_ngan> <số hiệu>` nếu `ten_ngan` trùng `ten_van_ban`) | `# Luật Đường sắt 95/2025/QH15` hoặc `# Nghị định TEST/0000/NĐ-CP — Quy định chi tiết...` |
 | `##` (H2) | Nguồn hợp nhất (cấp `can_cu`) | `## Văn bản hợp nhất – nguồn sửa đổi` | `## Văn bản hợp nhất – nguồn sửa đổi` |
 | `##` (H2) | Căn cứ ban hành | `## Căn cứ ban hành` | `## Căn cứ ban hành` |
 | `##` (H2) | Chương | `## Chương <Số>. <TÊN CHƯƠNG>` | `## Chương II. QUY HOẠCH ĐƯỜNG SẮT` |
@@ -116,22 +130,24 @@ Quy tắc bổ sung:
 
 ## 5. Dòng ngữ cảnh (`Ngữ cảnh:`)
 
-Ngay dòng liền sau mỗi heading `###`, `####`, `#####` phải có **đúng 1 dòng** văn bản thường (không in đậm/nghiêng, không quote):
+Ngay dòng liền sau mỗi heading `###`, `####`, `#####` phải có **đúng 1 dòng** văn bản thường (không in đậm/nghiêng, không quote). Đặt `<Nhãn>` = `ten_ngan` (nếu có trong metadata/frontmatter), ngược lại `<Nhãn>` = `loai_van_ban`:
 
 - Điều (có Chương, có Mục):
-  `Ngữ cảnh: <Loại> <số hiệu> – Chương <C> – Mục <M> – Điều <X>`
+  `Ngữ cảnh: <Nhãn> <số hiệu> – Chương <C> – Mục <M> – Điều <X>`
 - Điều (có Chương, không Mục):
-  `Ngữ cảnh: <Loại> <số hiệu> – Chương <C> – Điều <X>`
+  `Ngữ cảnh: <Nhãn> <số hiệu> – Chương <C> – Điều <X>`
 - Điều (không có Chương):
-  `Ngữ cảnh: <Loại> <số hiệu> – Điều <X>`
+  `Ngữ cảnh: <Nhãn> <số hiệu> – Điều <X>`
 - Khoản (khi tách Điều dài):
   `Ngữ cảnh: ... – Điều <X> – Khoản <N>`
 - Điểm (khi tách Khoản dài):
   `Ngữ cảnh: ... – Điều <X> – Khoản <N> – Điểm <c>`
 - Phụ lục:
-  `Ngữ cảnh: <Loại> <số hiệu> – Phụ lục <ID>` (hoặc `Ngữ cảnh: <Loại> <số hiệu> – Phụ lục`)
+  `Ngữ cảnh: <Nhãn> <số hiệu> – Phụ lục <ID>` (hoặc `Ngữ cảnh: <Nhãn> <số hiệu> – Phụ lục`)
 
 Sau dòng `Ngữ cảnh:` là 1 dòng trống trước khi vào nội dung.
+
+> **Hợp đồng bắt buộc cho bước ingest:** Bước ingest **PHẢI** dựng `heading_path` từ **YAML frontmatter + cấu trúc heading Markdown** (`#`, `##`, `###`, `####`, `#####`), **KHÔNG phụ thuộc** vào việc parse dòng `Ngữ cảnh:`. Dòng `Ngữ cảnh:` chỉ đóng vai trò làm giàu ngữ cảnh ngữ nghĩa cho văn bản chunk khi embed và đọc trực tiếp.
 
 ---
 
@@ -165,7 +181,10 @@ Sau dòng `Ngữ cảnh:` là 1 dòng trống trước khi vào nội dung.
 
 1. **Bảng thông thường**: Xuất dạng GFM Markdown table (`| ... |` + `| --- |`).
    - Ký tự `|` trong ô được escape thành `\|`.
-   - Xuống dòng trong ô chuyển thành `<br>`.
+   - **Ngắt dòng trong ô PDF**: Các dòng ngắt cứng do tràn độ rộng cột trong cùng một đoạn của ô được **nối bằng khoảng trắng** (KHÔNG chèn `<br>` giữa các dòng của cùng một đoạn). Chỉ giữ `<br>` khi có đoạn riêng thực sự trong ô (khoảng cách dọc giữa hai dòng lớn hơn rõ rệt so với khoảng cách dòng thường).
+   - **Bảng không có dòng tiêu đề** (ví dụ bảng trích sửa đổi phụ lục mà dòng 0 đã là dữ liệu như cột 1 là số mục `3`, `17`, `36`): xuất dòng tiêu đề GFM **rỗng** (`|   |   |   |`) để dòng dữ liệu đầu tiên không bị biến thành tiêu đề; chèn `<!-- bang-khong-co-tieu-de trang N -->` (hoặc `<!-- bang-khong-co-tieu-de -->` nếu không có số trang) ngay trước bảng và phát `WARN` (`bang_khong_co_tieu_de`).
+   - **Bảng kéo qua trang trong PDF**: tự động gộp bảng liên tiếp cùng số cột và lề trái; nếu bảng có dòng tiêu đề lặp lại ở đầu trang tiếp theo thì loại bỏ dòng tiêu đề lặp đó (ghi nhận vào danh sách dropped để kiểm tra bảo toàn nội dung).
+   - **Bảng trong Điều sửa đổi văn bản khác**: nếu bảng nằm ngay sau câu dẫn sửa đổi (`... như sau:`) mà không nằm trong `quote_mode` (blockquote `>`), pipeline giữ nguyên dạng bảng chuẩn (không tự đổi hành vi khi chưa chắc chắn) và phát `WARN` (`table_outside_quote_mode`) kèm chỉ dẫn rà soát.
 2. **Ô gộp (merged cells)**:
    - Xử lý trực tiếp từ OOXML `w:gridSpan` (gộp ngang) và `w:vMerge` (gộp dọc).
    - Với bảng phù hợp GFM: **unmerge** và lặp lại giá trị của ô gộp vào toàn bộ các ô con.
@@ -241,7 +260,7 @@ Mỗi file `.md` được kiểm tra và xuất báo cáo JSON tại `data/repor
 | `unicode_cleanliness` | `FAIL` | Không còn `Ð`, `ð`, NBSP, zero-width, soft hyphen, ký tự điều khiển; chuẩn NFC |
 | `quote_mode_integrity` | `FAIL` | `quote_mode` đóng đủ, không có heading (`###`...) bên trong blockquote `>` |
 | `token_distribution` | `WARN` / `INFO` | Thống kê phân bố token mỗi Điều (`min/max/mean/median/p95`); phát `WARN` cho Điều/Khoản vượt `max_tokens` mà chưa tách |
-| `conversion_warnings` | `WARN` | Cảnh báo từ bước trích xuất: `unresolved_numbering`, `tracked_changes_detected`, `textbox_content`, `article_number_gap`, `end_of_line_hyphen`, `unparsed_table_region`, `excessive_dropped_lines` |
+| `conversion_warnings` | `WARN` | Cảnh báo từ bước trích xuất/phân loại: `unresolved_numbering`, `tracked_changes_detected`, `textbox_content`, `article_number_gap`, `end_of_line_hyphen`, `unparsed_table_region`, `excessive_dropped_lines`, `bang_khong_co_tieu_de`, `table_outside_quote_mode` |
 | `pdf_quality_check` | `FAIL` | (PDF) Trang nghi scan (`< 50` ký tự) hoặc lỗi mã hóa font (`U+FFFD`, `(cid:`, PUA) → `FAIL` (`can_ocr_hoac_loi_font`); trang có lớp OCR lỗi nghiêm trọng → `FAIL` (`garbled_ocr_page`) |
 | `pdf_content_preservation` | `FAIL` | (PDF) Đối chiếu bộ trích thứ hai độc lập (`pypdfium2`), trừ phần header/footer/chữ ký đã loại (liệt kê rõ), tỷ lệ bảo toàn $\ge 99\%$ |
 | `pdf_outline_match` | `WARN` | (PDF) Nếu PDF có outline/bookmark chứa danh sách Điều, so khớp với `.md` |
@@ -265,4 +284,10 @@ legalmd validate data/normalized/ --raw-dir data/raw/ --report-dir data/reports/
 
 # Xuất báo cáo HTML side-by-side (docx/ảnh trang PDF vs md) cho 10 Điều ngẫu nhiên + mọi bảng (+ trang chú thích/Phụ lục)
 legalmd review "95/2025/QH15" --normalized-dir data/normalized/ --raw-dir data/raw/ --meta metadata/documents.yaml
+
+# Đưa bản nháp đạt 0 FAIL sang data/normalized/ (từ chối nếu còn bất kỳ FAIL nào)
+legalmd promote "95/2025/QH15" --draft-dir data/reports/draft_normalized --out-dir data/normalized --raw-dir data/raw --meta metadata/documents.yaml
+
+# Đưa bản nháp sang data/dev_normalized/ (dev_only: true) — CHỈ cho phép khi mọi FAIL đều thuộc pdf_quality_check/garbled_ocr_page
+legalmd promote "95/2025/QH15" --dev --draft-dir data/reports/draft_normalized --dev-out-dir data/dev_normalized --raw-dir data/raw --meta metadata/documents.yaml
 ```
