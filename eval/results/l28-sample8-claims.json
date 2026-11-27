@@ -1,0 +1,268 @@
+{
+  "ranAt": "2026-11-27T10:18:56.268Z",
+  "dataset": "eval\\legal-questions-v2.yaml",
+  "fakeLlm": false,
+  "fakeEmbedder": false,
+  "mode": "claims",
+  "total": 0,
+  "passed": 0,
+  "passRate": 0,
+  "unverifiedCount": 8,
+  "unverifiedRunCount": 8,
+  "unverifiedPassedPreview": 5,
+  "byGroup": {
+    "B_natural_single_doc": {
+      "total": 0,
+      "passed": 0,
+      "passRate": 0,
+      "unverified": 2
+    },
+    "C_cross_document": {
+      "total": 0,
+      "passed": 0,
+      "passRate": 0,
+      "unverified": 2
+    },
+    "E_out_of_scope_legal": {
+      "total": 0,
+      "passed": 0,
+      "passRate": 0,
+      "unverified": 1
+    },
+    "F_ref_missing_or_ambiguous": {
+      "total": 0,
+      "passed": 0,
+      "passRate": 0,
+      "unverified": 1
+    },
+    "G_amendment_repeal": {
+      "total": 0,
+      "passed": 0,
+      "passRate": 0,
+      "unverified": 2
+    }
+  },
+  "refusalExpectedTotal": 0,
+  "refusalCorrectTotal": 0,
+  "refusalAccuracy": 1,
+  "totalRejectedCitations": 0,
+  "totalInputTokens": 43174,
+  "totalOutputTokens": 2859,
+  "avgLatencyMs": 7732.5,
+  "outcomes": [],
+  "unverifiedOutcomes": [
+    {
+      "id": "B01",
+      "group": "B_natural_single_doc",
+      "question": "Yêu cầu đối với phát triển công nghiệp đường sắt là gì?",
+      "verified": false,
+      "expect": "answered",
+      "actual": "answered",
+      "passed": false,
+      "citationMatchTier": "none",
+      "reason": "missing primary/acceptable citation ({\"primary\":[{\"so_hieu\":\"95/2025/QH15\",\"dieu\":\"37\"}]})",
+      "gateBranch": "d",
+      "status": "ok",
+      "confidence": "high",
+      "mode": "claims",
+      "model": "gemini-3.1-flash-lite",
+      "citationsCount": 6,
+      "rejectedCitationsCount": 0,
+      "warnings": [],
+      "answerPreview": "- Nhà nước hỗ trợ đầu tư xây dựng và bảo trì kết cấu hạ tầng đường sắt kết nối đến các cơ sở sản xuất, lắp ráp, sửa chữa, hoán cải phương tiện đường sắt.\n- Thủ tướng Chính phủ quyết định ban hành danh mục dịch vụ, hàng h",
+      "usage": {
+        "inputTokens": 6722,
+        "outputTokens": 699
+      },
+      "latencyMs": 3255
+    },
+    {
+      "id": "B10",
+      "group": "B_natural_single_doc",
+      "question": "Điều kiện cấp giấy phép xây dựng là gì?",
+      "verified": false,
+      "expect": "answered",
+      "actual": "answered",
+      "passed": true,
+      "citationMatchTier": "primary",
+      "gateBranch": "d",
+      "status": "ok",
+      "confidence": "high",
+      "mode": "claims",
+      "model": "gemini-3.1-flash-lite",
+      "citationsCount": 6,
+      "rejectedCitationsCount": 0,
+      "warnings": [
+        "phu_luc_chua_nap:217/2026/NĐ-CP:Phụ lục I, II, III, IV",
+        "van_ban_goc_chua_nap:135/2025/QH15"
+      ],
+      "answerPreview": "- Việc cấp giấy phép xây dựng mới phải tuân thủ các điều kiện về mục đích sử dụng đất, thiết kế xây dựng và bảo đảm an toàn công trình.\n- Điều kiện cấp giấy phép xây dựng có thời hạn bao gồm việc thuộc khu vực có quy hoạ",
+      "usage": {
+        "inputTokens": 6802,
+        "outputTokens": 490
+      },
+      "latencyMs": 2453
+    },
+    {
+      "id": "C01",
+      "group": "C_cross_document",
+      "question": "Quy định về quản lý dự án đường sắt",
+      "verified": false,
+      "expect": "answered",
+      "actual": "answered",
+      "passed": false,
+      "citationMatchTier": "none",
+      "reason": "missing primary/acceptable citation ({\"primary\":[{\"so_hieu\":\"95/2025/QH15\",\"dieu\":\"18\"}],\"acceptable\":[{\"so_hieu\":\"67/2026/NĐ-CP\",\"dieu\":\"32\",\"khoan\":\"1\"},{\"so_hieu\":\"123/2025/NĐ-CP\",\"dieu\":\"57\"}]})",
+      "gateBranch": "d",
+      "status": "ok",
+      "confidence": "high",
+      "mode": "claims",
+      "model": "gemini-3.1-flash-lite",
+      "citationsCount": 5,
+      "rejectedCitationsCount": 0,
+      "warnings": [
+        "quy_dinh_da_bi_sua_doi:123/2025/NĐ-CP",
+        "van_ban_goc_chua_nap:172/2024/QH15",
+        "van_ban_goc_chua_nap:187/2025/QH15",
+        "van_ban_goc_chua_nap:188/2025/QH15"
+      ],
+      "answerPreview": "- Việc khảo sát, lập, thẩm định, phê duyệt dự án, thiết kế xây dựng và quản lý dự án đường sắt thực hiện theo các cơ chế, chính sách đặc thù, đặc biệt.\n- Bộ trưởng Bộ Xây dựng và Chủ tịch Ủy ban nhân dân thành phố Hà Nội",
+      "usage": {
+        "inputTokens": 6068,
+        "outputTokens": 544
+      },
+      "latencyMs": 3163
+    },
+    {
+      "id": "C02",
+      "group": "C_cross_document",
+      "question": "Quy định về chuyển tiếp",
+      "verified": false,
+      "expect": "answered",
+      "actual": "answered",
+      "passed": true,
+      "citationMatchTier": "primary",
+      "gateBranch": "d",
+      "status": "ok",
+      "confidence": "high",
+      "mode": "claims",
+      "model": "gemini-3.5-flash-lite",
+      "citationsCount": 5,
+      "rejectedCitationsCount": 0,
+      "warnings": [
+        "quy_dinh_da_bi_bai_bo:67/2026/NĐ-CP",
+        "phu_luc_chua_nap:217/2026/NĐ-CP:Phụ lục I, II, III, IV",
+        "van_ban_goc_chua_nap:135/2025/QH15"
+      ],
+      "answerPreview": "- Quy định chuyển tiếp đối với nội dung tại Nghị định số 175/2024/NĐ-CP tại khoản 2 Điều 33 Nghị định 67/2026/NĐ-CP đã bị bãi bỏ bởi khoản 3 Điều 75 Nghị định số 217/2026/NĐ-CP.\n- Các dự án đầu tư xây dựng đã được phê du",
+      "usage": {
+        "inputTokens": 5810,
+        "outputTokens": 576
+      },
+      "latencyMs": 20123
+    },
+    {
+      "id": "E01",
+      "group": "E_out_of_scope_legal",
+      "question": "Điều kiện cấp Giấy chứng nhận quyền sử dụng đất ở cho hộ gia đình là gì?",
+      "verified": false,
+      "expect": "refused",
+      "actual": "refused",
+      "passed": true,
+      "gateBranch": "d",
+      "status": "ok",
+      "confidence": "high",
+      "mode": "claims",
+      "model": "gemini-3.1-flash-lite",
+      "citationsCount": 0,
+      "rejectedCitationsCount": 0,
+      "warnings": [
+        "llm_khong_du_thong_tin",
+        "phu_luc_chua_nap:16/2026/NĐ-CP:Phụ lục V, I–IV",
+        "phu_luc_chua_nap:217/2026/NĐ-CP:Phụ lục I, II, III, IV"
+      ],
+      "answerPreview": "Tôi không tìm thấy quy định này trong các văn bản hiện có.\n\nDanh sách văn bản hiện có:\n- 95/2025/QH15 (Luật Đường sắt)\n- 67/2026/NĐ-CP (Nghị định thiết kế kỹ thuật tổng thể (FEED) dự án đường sắt)\n- 123/2025/NĐ-CP (Nghị ",
+      "usage": {
+        "inputTokens": 6808,
+        "outputTokens": 65
+      },
+      "latencyMs": 14907
+    },
+    {
+      "id": "F03",
+      "group": "F_ref_missing_or_ambiguous",
+      "question": "Điều 5",
+      "verified": false,
+      "expect": "can_lam_ro",
+      "actual": "can_lam_ro",
+      "passed": true,
+      "gateBranch": "clarify",
+      "status": "can_lam_ro",
+      "confidence": "low",
+      "mode": "claims",
+      "model": null,
+      "citationsCount": 0,
+      "rejectedCitationsCount": 0,
+      "warnings": [],
+      "answerPreview": "Tham chiếu Điều 5 tồn tại ở nhiều văn bản hiện có:\n- 16/2026/NĐ-CP (Nghị định quy định chi tiết Luật Đường sắt) — Điều 5. Về nghiên cứu, ứng dụng, nhận chuyển giao công nghệ đường sắt\n- 67/2026/NĐ-CP (Nghị định thiết kế ",
+      "usage": {
+        "inputTokens": 0,
+        "outputTokens": 0
+      },
+      "latencyMs": 29
+    },
+    {
+      "id": "G01",
+      "group": "G_amendment_repeal",
+      "question": "Trách nhiệm của nhà thầu khảo sát về chất lượng khảo sát xây dựng theo Nghị định 123/2025",
+      "verified": false,
+      "expect": "answered",
+      "actual": "answered",
+      "passed": false,
+      "citationMatchTier": "none",
+      "reason": "missing primary/acceptable citation ({\"primary\":[{\"so_hieu\":\"67/2026/NĐ-CP\",\"dieu\":\"32\",\"khoan\":\"2\"}]})",
+      "gateBranch": "d",
+      "status": "ok",
+      "confidence": "high",
+      "mode": "claims",
+      "model": "gemini-3.1-flash-lite",
+      "citationsCount": 2,
+      "rejectedCitationsCount": 0,
+      "warnings": [],
+      "answerPreview": "- Nhà thầu khảo sát chịu trách nhiệm toàn diện trước pháp luật về chất lượng khảo sát xây dựng do mình thực hiện.\n- Việc phê duyệt Báo cáo kết quả khảo sát xây dựng của cơ quan chuẩn bị dự án không thay thế và không làm ",
+      "usage": {
+        "inputTokens": 5181,
+        "outputTokens": 244
+      },
+      "latencyMs": 2238
+    },
+    {
+      "id": "G03",
+      "group": "G_amendment_repeal",
+      "question": "Điều 30 Nghị định 67/2026 quy định gì?",
+      "verified": false,
+      "expect": "answered",
+      "actual": "answered",
+      "passed": true,
+      "citationMatchTier": "primary",
+      "gateBranch": "d",
+      "status": "ok",
+      "confidence": "high",
+      "mode": "claims",
+      "model": "gemini-3.5-flash-lite",
+      "citationsCount": 2,
+      "rejectedCitationsCount": 0,
+      "warnings": [
+        "quy_dinh_da_bi_bai_bo:67/2026/NĐ-CP",
+        "phu_luc_chua_nap:217/2026/NĐ-CP:Phụ lục I, II, III, IV",
+        "van_ban_goc_chua_nap:135/2025/QH15"
+      ],
+      "answerPreview": "Điều 30 Nghị định số 67/2026/NĐ-CP ban đầu quy định về việc sửa đổi, bổ sung, bãi bỏ một số điều của Nghị định số 175/2024/NĐ-CP, tuy nhiên Điều 30 này đã bị bãi bỏ theo khoản 3 Điều 75 Nghị định số 217/2026/NĐ-CP.\n\nLưu ",
+      "usage": {
+        "inputTokens": 5783,
+        "outputTokens": 241
+      },
+      "latencyMs": 15692
+    }
+  ]
+}

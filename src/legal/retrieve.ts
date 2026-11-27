@@ -144,6 +144,7 @@ export interface AvailableLegalDocSummary {
   ten_ngan: string | null;
   ngay_ban_hanh?: string | null;
   phu_luc_khong_nap?: string[];
+  huong_dan?: string[];
 }
 
 export interface RetrieveLegalResult {
@@ -188,6 +189,7 @@ export interface LegalDocRefInfo {
   dev_only: boolean;
   ngay_ban_hanh?: string | null;
   phu_luc_khong_nap?: string[];
+  huong_dan?: string[];
 }
 
 export interface ParsedDirectRef {
@@ -588,8 +590,9 @@ export async function retrieveLegal(
     dev_only: boolean;
     ngay_ban_hanh?: string | Date | null;
     phu_luc_khong_nap?: string[] | null;
+    huong_dan?: string[] | null;
   }>(
-    `SELECT id, so_hieu, ten_ngan, ten_van_ban, bi_danh, dev_only, ngay_ban_hanh, phu_luc_khong_nap
+    `SELECT id, so_hieu, ten_ngan, ten_van_ban, bi_danh, dev_only, ngay_ban_hanh, phu_luc_khong_nap, huong_dan
        FROM legal_documents d
       WHERE ${devFilterSql}
       ORDER BY id ASC`
@@ -615,6 +618,7 @@ export async function retrieveLegal(
     dev_only: r.dev_only,
     ngay_ban_hanh: normalizeIsoDate(r.ngay_ban_hanh),
     phu_luc_khong_nap: Array.isArray(r.phu_luc_khong_nap) ? r.phu_luc_khong_nap : [],
+    huong_dan: Array.isArray(r.huong_dan) ? r.huong_dan : [],
   }));
   const docById = new Map<number, LegalDocRefInfo>();
   for (const d of visibleDocs) docById.set(d.id, d);
@@ -898,6 +902,7 @@ export async function retrieveLegal(
         ten_ngan: d.ten_ngan,
         ngay_ban_hanh: d.ngay_ban_hanh ?? null,
         phu_luc_khong_nap: d.phu_luc_khong_nap ?? [],
+        huong_dan: d.huong_dan ?? [],
       })),
       clarificationDocs,
     };
@@ -1314,6 +1319,7 @@ export async function retrieveLegal(
       ten_ngan: d.ten_ngan,
       ngay_ban_hanh: d.ngay_ban_hanh ?? null,
       phu_luc_khong_nap: d.phu_luc_khong_nap ?? [],
+      huong_dan: d.huong_dan ?? [],
     })),
   };
 

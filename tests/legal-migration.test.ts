@@ -8,6 +8,7 @@ import {
   DeterministicFakeEmbedder,
   formatPgVector,
 } from '../src/legal/embeddings.js';
+import { assertSafeTestDatabase, resolveTestDatabaseUrl } from '../src/legal/db-safety.js';
 
 const migrationsDir = path.resolve(process.cwd(), 'migrations');
 const initSqlPath = path.join(migrationsDir, '001_init.sql');
@@ -15,19 +16,30 @@ const upSqlPath = path.join(migrationsDir, '009_legal_rag.sql');
 const downSqlPath = path.join(migrationsDir, 'down', '009_legal_rag.down.sql');
 const up010SqlPath = path.join(migrationsDir, '010_legal_amendments.sql');
 const down010SqlPath = path.join(migrationsDir, 'down', '010_legal_amendments.down.sql');
+const up011SqlPath = path.join(migrationsDir, '011_legal_huong_dan.sql');
+const down011SqlPath = path.join(migrationsDir, 'down', '011_legal_huong_dan.down.sql');
 
-const hasDb = !!process.env.DATABASE_URL && process.env.ELIB_RUN_DB_TESTS === '1';
+const testDbUrl = resolveTestDatabaseUrl();
+const hasDb = !!testDbUrl && process.env.ELIB_RUN_DB_TESTS === '1';
 
-describe('Migration 009_legal_rag.sql & 010_legal_amendments.sql — kiểm tra cấu trúc tĩnh', () => {
-  it('đánh số 009 -> 010 nối tiếp ngay sau 008 và không để file .down.sql trong thư mục gốc migrations/', () => {
+describe('Migration 009_legal_rag.sql, 010_legal_amendments.sql & 011_legal_huong_dan.sql — kiểm tra cấu trúc tĩnh', () => {
+  it('đánh số 009 -> 010 -> 011 nối tiếp ngay sau 008 và không để file .down.sql trong thư mục gốc migrations/', () => {
     const sqlFiles = readdirSync(migrationsDir)
       .filter((f) => f.endsWith('.sql'))
       .sort();
     expect(sqlFiles).toContain('008_pdf_toc.sql');
     expect(sqlFiles).toContain('009_legal_rag.sql');
     expect(sqlFiles).toContain('010_legal_amendments.sql');
-    expect(sqlFiles.at(-1)).toBe('010_legal_amendments.sql');
+    expect(sqlFiles).toContain('011_legal_huong_dan.sql');
+    expect(sqlFiles.at(-1)).toBe('011_legal_huong_dan.sql');
     expect(sqlFiles.some((f) => f.includes('.down.'))).toBe(false);
+  });
+
+  it('011_legal_huong_dan.sql và down khai báo cột huong_dan trên legal_documents', () => {
+    const up011 = readFileSync(up011SqlPath, 'utf8');
+    expect(up011).toMatch(/ADD COLUMN IF NOT EXISTS huong_dan\s+text\[\]\s+NOT NULL\s+DEFAULT '\{\}'/i);
+    const down011 = readFileSync(down011SqlPath, 'utf8');
+    expect(down011).toMatch(/DROP COLUMN IF EXISTS huong_dan/i);
   });
 
   it('010_legal_amendments.sql và down khai báo bảng legal_amendments và cột phu_luc_khong_nap', () => {
@@ -80,23 +92,34 @@ describe('Migration 009_legal_rag.sql & 010_legal_amendments.sql — kiểm tra 
   });
 });
 
-describe.skipIf(!hasDb)('Migration 009_legal_rag.sql — kiểm thử lên/xuống trên PostgreSQL thật', () => {
-  it('áp dụng UP, kiểm tra legal_unaccent + uuid FK ON DELETE SET NULL + cau_truc + FTS/HNSW, rồi DOWN và UP lại sạch sẽ', async () => {
-    const pool = createPool(process.env.DATABASE_URL!);
+describe.skipIf(!hasDb)('Migration 009–011 Legal RAG — kiểm thử lên/xuống trên PostgreSQL TEST riêng', () => {
+  it('áp dụng UP (009+010+011), kiểm tra legal_unaccent + uuid FK ON DELETE SET NULL + cau_truc + FTS/HNSW, rồi DOWN và UP lại sạch sẽ', async () => {
+    const pool = createPool(testDbUrl!);
     const initSql = readFileSync(initSqlPath, 'utf8');
     const upSql = readFileSync(upSqlPath, 'utf8');
     const downSql = readFileSync(downSqlPath, 'utf8');
+    const up010Sql = readFileSync(up010SqlPath, 'utf8');
+    const down010Sql = readFileSync(down010SqlPath, 'utf8');
+    const up011Sql = readFileSync(up011SqlPath, 'utf8');
+    const down011Sql = readFileSync(down011SqlPath, 'utf8');
     const fakeEmbedder = new DeterministicFakeEmbedder(DEFAULT_LEGAL_EMBED_DIM);
 
     try {
+      // CHỐT CHẶN AN TOÀN: từ chối chạy trên DB không phải DB test hoặc đang có văn bản legal thật
+      await assertSafeTestDatabase(pool, testDbUrl!);
+
       // Đảm bảo bảng users/documents (từ 001_init) đã có trên DB trống
       await pool.query(initSql);
 
-      // 1. Chạy DOWN trước để đảm bảo trạng thái sạch cho migration 009
+      // 1. Chạy DOWN trước (011 -> 010 -> 009) để đảm bảo trạng thái sạch
+      await pool.query(down011Sql).catch(() => undefined);
+      await pool.query(down010Sql).catch(() => undefined);
       await pool.query(downSql);
 
-      // 2. Chạy UP
+      // 2. Chạy UP (009 -> 010 -> 011)
       await pool.query(upSql);
+      await pool.query(up010Sql);
+      await pool.query(up011Sql);
 
       // 3. Kiểm tra legal_unaccent('Điều đường') === 'dieu duong'
       const unaccentRes = await pool.query<{ out: string }>(
@@ -179,17 +202,22 @@ describe.skipIf(!hasDb)('Migration 009_legal_rag.sql — kiểm thử lên/xuố
       );
       expect(afterDelLog.rows[0].user_id).toBeNull();
 
-      // 6. Chạy DOWN -> kiểm tra toàn bộ bảng/hàm đã gỡ
+      // 6. Chạy DOWN (011 -> 010 -> 009) -> kiểm tra toàn bộ bảng/hàm đã gỡ
+      await pool.query(down011Sql);
+      await pool.query(down010Sql);
       await pool.query(downSql);
-      const regRes = await pool.query<{ d: string | null; c: string | null; l: string | null }>(
+      const regRes = await pool.query<{ d: string | null; c: string | null; l: string | null; a: string | null }>(
         `SELECT to_regclass('public.legal_documents') AS d,
                 to_regclass('public.legal_chunks') AS c,
-                to_regclass('public.legal_chat_logs') AS l`
+                to_regclass('public.legal_chat_logs') AS l,
+                to_regclass('public.legal_amendments') AS a`
       );
-      expect(regRes.rows[0]).toEqual({ d: null, c: null, l: null });
+      expect(regRes.rows[0]).toEqual({ d: null, c: null, l: null, a: null });
 
-      // 7. Chạy UP lại lần 2 -> idempotent sạch sẽ
+      // 7. Chạy UP lại lần 2 (009 -> 010 -> 011) -> idempotent sạch sẽ
       await pool.query(upSql);
+      await pool.query(up010Sql);
+      await pool.query(up011Sql);
       const unaccentAgain = await pool.query<{ out: string }>(
         "SELECT legal_unaccent('Điều đường') AS out"
       );

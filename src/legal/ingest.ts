@@ -32,6 +32,7 @@ export const LegalFrontmatterSchema = z.object({
   ngay_hieu_luc: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'ngay_hieu_luc phải theo định dạng YYYY-MM-DD').optional(),
   trang_thai: z.enum(VALID_TRANG_THAI),
   sua_doi_van_ban: z.array(z.string()).optional().default([]),
+  huong_dan: z.array(z.string()).optional().default([]),
   bi_danh: z.array(z.string()).optional().default([]),
   phu_luc_khong_nap: z.array(z.string()).optional().default([]),
   nguon: z.string().optional(),
@@ -1549,9 +1550,9 @@ export async function ingestLegalMarkdownFile(
          so_hieu, loai_van_ban, ten_van_ban, ten_ngan, ban_hop_nhat,
          co_quan_ban_hanh, ngay_ban_hanh, ngay_hieu_luc, trang_thai,
          sua_doi_van_ban, bi_danh, nguon_url, dev_only,
-         md_sha256, embed_model, phu_luc_khong_nap, ingested_at
+         md_sha256, embed_model, phu_luc_khong_nap, huong_dan, ingested_at
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, now())
        ON CONFLICT (so_hieu) DO UPDATE SET
          loai_van_ban      = EXCLUDED.loai_van_ban,
          ten_van_ban       = EXCLUDED.ten_van_ban,
@@ -1568,6 +1569,7 @@ export async function ingestLegalMarkdownFile(
          md_sha256         = EXCLUDED.md_sha256,
          embed_model       = EXCLUDED.embed_model,
          phu_luc_khong_nap = EXCLUDED.phu_luc_khong_nap,
+         huong_dan         = EXCLUDED.huong_dan,
          ingested_at       = now()
        RETURNING id`,
       [
@@ -1587,6 +1589,7 @@ export async function ingestLegalMarkdownFile(
         parsed.mdSha256,
         embedder.model,
         ingestMetadata.phuLucKhongNap,
+        fm.huong_dan ?? [],
       ]
     );
 

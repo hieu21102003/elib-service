@@ -6,3 +6,5 @@ dist/
 # Thư mục thử nghiệm cục bộ và mọi file PDF mẫu — không commit lên repo.
 spikes/
 *.pdf
+# File sao lưu dữ liệu Legal RAG cục bộ (chứa embedding lớn) — không commit lên repo.
+backups/

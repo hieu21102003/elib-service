@@ -906,8 +906,8 @@ describe('L2.3 retrieveLegal với Mock DB & DeterministicFakeEmbedder', () => {
   });
 });
 
-// --- DB integration tests (chỉ chạy khi ELIB_RUN_DB_TESTS=1 & DATABASE_URL) ---
-const hasDb = !!process.env.DATABASE_URL && process.env.ELIB_RUN_DB_TESTS === '1';
+// --- DB integration tests (chỉ chạy khi ELIB_RUN_DB_TESTS=1 & TEST_DATABASE_URL / DATABASE_URL) ---
+const hasDb = !!(process.env.TEST_DATABASE_URL || process.env.DATABASE_URL) && process.env.ELIB_RUN_DB_TESTS === '1';
 
 const FIXTURE_PROD_MD = `---
 so_hieu: "TEST/8801/NĐ-CP"
@@ -992,7 +992,9 @@ Ngữ cảnh: Nghị định dev only 8802 – Điều 77
 describe.skipIf(!hasDb)('L2.3 Retrieve tích hợp trên PostgreSQL thật (pgvector + FTS ts_stat)', () => {
   it('truy xuất direct, hybrid, DF filtering, exists=false và chặn dev_only trong production trên Postgres thật', async () => {
     const { createPool } = await import('../src/db.js');
-    const pool = createPool(process.env.DATABASE_URL!);
+    const { assertSafeTestDatabase, resolveTestDatabaseUrl } = await import('../src/legal/db-safety.js');
+    const dbUrl = resolveTestDatabaseUrl()!;
+    const pool = createPool(dbUrl);
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'elib-legal-ret-db-'));
     tempDirs.push(tmp);
     const prodFile = path.join(tmp, 'TEST-8801-ND-CP.md');
@@ -1002,6 +1004,7 @@ describe.skipIf(!hasDb)('L2.3 Retrieve tích hợp trên PostgreSQL thật (pgve
 
     const embedder = new DeterministicFakeEmbedder(DEFAULT_LEGAL_EMBED_DIM);
     try {
+      await assertSafeTestDatabase(pool, dbUrl);
       await ingestLegalMarkdownFile(pool, embedder, prodFile, {
         allowTestFixtures: true,
         rebuild: true,

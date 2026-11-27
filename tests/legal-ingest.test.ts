@@ -977,12 +977,14 @@ ${hugeAppendixBody}
   });
 });
 
-const hasDb = !!process.env.DATABASE_URL && process.env.ELIB_RUN_DB_TESTS === '1';
+const hasDb = !!(process.env.TEST_DATABASE_URL || process.env.DATABASE_URL) && process.env.ELIB_RUN_DB_TESTS === '1';
 
-describe.skipIf(!hasDb)('L2.2 Ingest tích hợp trên PostgreSQL thật', () => {
-  it('nạp fixture TEST vào DB thật, xác nhận idempotent và --rebuild hoạt động', async () => {
+describe.skipIf(!hasDb)('L2.2 Ingest tích hợp trên PostgreSQL TEST riêng', () => {
+  it('nạp fixture TEST vào DB test, xác nhận idempotent và --rebuild hoạt động', async () => {
     const { createPool } = await import('../src/db.js');
-    const pool = createPool(process.env.DATABASE_URL!);
+    const { assertSafeTestDatabase, resolveTestDatabaseUrl } = await import('../src/legal/db-safety.js');
+    const dbUrl = resolveTestDatabaseUrl()!;
+    const pool = createPool(dbUrl);
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'elib-legal-db-'));
     tempDirs.push(tmp);
     const mdFile = path.join(tmp, 'TEST-0000-ND-CP.md');
@@ -990,6 +992,7 @@ describe.skipIf(!hasDb)('L2.2 Ingest tích hợp trên PostgreSQL thật', () =>
 
     const embedder = new DeterministicFakeEmbedder(DEFAULT_LEGAL_EMBED_DIM);
     try {
+      await assertSafeTestDatabase(pool, dbUrl);
       await assertEmbeddingColumnDimMatches(pool, embedder.dim);
       const r1 = await ingestLegalMarkdownFile(pool, embedder, mdFile, {
         allowTestFixtures: true,

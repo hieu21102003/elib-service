@@ -719,14 +719,27 @@ describe('L2.7 Mục 1c, 1d, 2, 3, 4, 5, 6 — retrieveLegal & chatLegal', () =>
     expect(ctxPrompt).toContain('[ĐÃ BỊ SỬA ĐỔI bởi 67/2026/NĐ-CP Điều 32 Khoản 2]');
     expect(ctxPrompt).toContain('[ĐÃ BỊ BÃI BỎ bởi 217/2026/NĐ-CP Điều 75]');
 
-    // Kiểm tra warnings sửa đổi, bãi bỏ và cảnh báo phụ lục chưa nạp của 217/2026/NĐ-CP
+    // Kiểm tra warnings sửa đổi, bãi bỏ và cảnh báo phụ lục chưa nạp cho các văn bản có trong citations hợp lệ (L2.8 mục 2)
     const llm = new FakeLlmClient(async () => ({
       insufficient: false,
-      answer: 'Nhà thầu khảo sát chịu trách nhiệm toàn diện trước pháp luật (đã sửa bởi NĐ 67/2026).',
+      answer:
+        'Nhà thầu khảo sát chịu trách nhiệm toàn diện trước pháp luật (đã sửa bởi NĐ 67/2026); Điều 30 NĐ 67/2026 đã bị bãi bỏ bởi Đ75 NĐ 217/2026.',
       citations: [
+        {
+          chunk: ret.chunks.findIndex((c) => c.chunk_key === '123-2025-ND-CP#d8') + 1,
+          quote: 'Nhà thầu khảo sát chịu trách nhiệm về chất lượng khảo sát xây dựng',
+        },
         {
           chunk: ret.chunks.findIndex((c) => c.chunk_key === '67-2026-ND-CP#d32#k2') + 1,
           quote: 'Nhà thầu khảo sát chịu trách nhiệm toàn diện trước pháp luật.',
+        },
+        {
+          chunk: ret.chunks.findIndex((c) => c.chunk_key === '67-2026-ND-CP#d30') + 1,
+          quote: 'Điều 30. Sửa đổi NĐ 175/2024/NĐ-CP.',
+        },
+        {
+          chunk: ret.chunks.findIndex((c) => c.chunk_key === '217-2026-ND-CP#d75') + 1,
+          quote: 'Điều 30, khoản 2 Điều 33 Nghị định 67/2026/NĐ-CP.',
         },
       ],
     }));
@@ -790,7 +803,9 @@ describe('L2.7 Mục 1c, 1d, 2, 3, 4, 5, 6 — retrieveLegal & chatLegal', () =>
     expect(refused.gateBranch).toBe('b');
     expect(llm.calls).toBe(0);
     expect(refused.warnings).toContain('phu_luc_chua_nap:217/2026/NĐ-CP:Phụ lục I, II, III, IV');
-    expect(refused.answer).toContain('Lưu ý: các Phụ lục I, II, III, IV của 217/2026/NĐ-CP chưa được nạp.');
+    expect(refused.answer).toContain(
+      'Lưu ý: một số phụ lục chưa được nạp (217/2026/NĐ-CP: Phụ lục I, II, III, IV).'
+    );
 
     // Kiểm tra buildClarificationAnswer format
     const clar = buildClarificationAnswer(

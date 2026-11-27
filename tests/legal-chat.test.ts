@@ -774,8 +774,8 @@ describe('L2.4 Endpoint POST /api/legal/chat — xác thực hiện có của el
   });
 });
 
-// --- DB integration test (chỉ chạy khi ELIB_RUN_DB_TESTS=1 & DATABASE_URL) ---
-const hasDb = !!process.env.DATABASE_URL && process.env.ELIB_RUN_DB_TESTS === '1';
+// --- DB integration test (chỉ chạy khi ELIB_RUN_DB_TESTS=1 & TEST_DATABASE_URL / DATABASE_URL) ---
+const hasDb = !!(process.env.TEST_DATABASE_URL || process.env.DATABASE_URL) && process.env.ELIB_RUN_DB_TESTS === '1';
 
 const CHAT_FIXTURE_MD = `---
 so_hieu: "TEST/9901/NĐ-CP"
@@ -797,9 +797,11 @@ Ngữ cảnh: NĐ kiểm thử chat – Điều 12
 `;
 
 describe.skipIf(!hasDb)('L2.4 Chat tích hợp trên PostgreSQL thật (ghi legal_chat_logs)', () => {
-  it('chạy chatLegal với FakeLlmClient trên PostgreSQL thật và ghi bản ghi vào legal_chat_logs', async () => {
+  it('chạy chatLegal với FakeLlmClient trên PostgreSQL TEST riêng và ghi bản ghi vào legal_chat_logs', async () => {
     const { createPool } = await import('../src/db.js');
-    const pool = createPool(process.env.DATABASE_URL!);
+    const { assertSafeTestDatabase, resolveTestDatabaseUrl } = await import('../src/legal/db-safety.js');
+    const dbUrl = resolveTestDatabaseUrl()!;
+    const pool = createPool(dbUrl);
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'elib-legal-chat-db-'));
     tempDirs.push(tmp);
     const mdFile = path.join(tmp, 'TEST-9901-ND-CP.md');
@@ -820,6 +822,7 @@ describe.skipIf(!hasDb)('L2.4 Chat tích hợp trên PostgreSQL thật (ghi lega
 
     const uniqueQ = 'Điều 12 NĐ kiểm thử chat quy định thẩm quyền và thời hạn thế nào?';
     try {
+      await assertSafeTestDatabase(pool, dbUrl);
       await ingestLegalMarkdownFile(pool, embedder, mdFile, {
         allowTestFixtures: true,
         rebuild: true,

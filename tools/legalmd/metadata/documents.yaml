@@ -26,6 +26,7 @@ documents:
     ngay_hieu_luc: 2026-01-01
     trang_thai: "con_hieu_luc"
     sua_doi_van_ban: ["06/2017/QH14"]   # luật cũ bị thay thế
+    huong_dan: []
     nguon_url: "https://vanban.chinhphu.vn/?pageid=27160&docid=217349"
     bi_danh: ["Luật Đường sắt", "Luật đường sắt 2025"]
 
@@ -39,6 +40,7 @@ documents:
     ngay_hieu_luc: 2026-01-14
     trang_thai: "con_hieu_luc"
     sua_doi_van_ban: ["37/2019/NĐ-CP", "56/2018/NĐ-CP", "65/2018/NĐ-CP", "01/2022/NĐ-CP"]
+    huong_dan: ["95/2025/QH15"]
     nguon_url: ""
     bi_danh: ["NĐ 16/2026", "Nghị định 16"]
     exclude_pages: "27-201"
@@ -56,6 +58,7 @@ documents:
     ngay_hieu_luc: 2026-03-04
     trang_thai: "het_hieu_luc_mot_phan"
     sua_doi_van_ban: ["175/2024/NĐ-CP", "06/2021/NĐ-CP", "123/2025/NĐ-CP"]
+    huong_dan: ["95/2025/QH15"]
     nguon_url: ""
     bi_danh: ["NĐ 67/2026", "Nghị định 67"]
 
@@ -69,6 +72,7 @@ documents:
     ngay_hieu_luc: 2025-06-11
     trang_thai: "het_hieu_luc_mot_phan"
     sua_doi_van_ban: []
+    huong_dan: ["172/2024/QH15", "187/2025/QH15", "188/2025/QH15"]
     nguon_url: ""
     bi_danh: ["NĐ 123/2025", "Nghị định 123"]
 
@@ -82,6 +86,7 @@ documents:
     ngay_hieu_luc: 2026-07-01
     trang_thai: "con_hieu_luc"
     sua_doi_van_ban: ["10/2021/NĐ-CP"]
+    huong_dan: ["135/2025/QH15"]
     nguon_url: ""
     bi_danh: ["NĐ 206/2026", "Nghị định 206"]
 
@@ -95,6 +100,7 @@ documents:
     ngay_hieu_luc: 2026-07-01
     trang_thai: "con_hieu_luc"
     sua_doi_van_ban: ["105/2025/NĐ-CP", "175/2024/NĐ-CP", "67/2026/NĐ-CP", "140/2025/NĐ-CP"]
+    huong_dan: ["135/2025/QH15"]
     nguon_url: ""
     bi_danh: ["NĐ 217/2026", "Nghị định 217"]
     phu_luc_khong_nap:

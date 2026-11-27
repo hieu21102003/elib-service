@@ -198,7 +198,15 @@ npm run typecheck
 npm test
 ```
 
-Test unit cho storage service và kiểm tra file chạy không cần PostgreSQL. Test tích hợp DB (`tests/api.integration.test.ts`) bị bỏ qua (skip) trừ khi đặt `ELIB_RUN_DB_TESTS=1` kèm `DATABASE_URL` trỏ tới PostgreSQL thật đã migrate — xem ghi chú trong file test.
+Test unit cho storage service và kiểm tra file chạy không cần PostgreSQL. Test tích hợp DB (`tests/api.integration.test.ts`, `tests/legal-migration.test.ts`, `tests/legal-ingest.test.ts`, `tests/legal-retrieve.test.ts`, `tests/legal-chat.test.ts`) bị bỏ qua (skip) trừ khi đặt `ELIB_RUN_DB_TESTS=1` kèm `TEST_DATABASE_URL` (khuyến nghị, ví dụ `postgres://elib:change-me@127.0.0.1:5439/elib_test`).
+
+**An toàn dữ liệu Legal RAG:**
+- Test tích hợp Legal RAG có chốt chặn (`assertSafeTestDatabase`): **từ chối chạy** nếu tên database không chứa `"test"` hoặc nếu `legal_documents` đang chứa văn bản thật (`so_hieu` không bắt đầu bằng `TEST`). KHÔNG bao giờ chạy test DB trên `elib-postgres-dev` (`elib`) hay DB production.
+- Sao lưu & khôi phục 4 bảng Legal RAG (`legal_documents`, `legal_chunks` kèm vector `embedding`, `legal_amendments`, `legal_chat_logs`):
+  ```bash
+  npm run legal:backup                                              # tạo backups/legal/legal-backup-*.json.gz (đã bỏ qua trong .gitignore)
+  npm run legal:restore -- backups/legal/<ten-file>.json.gz [--yes] # khôi phục vào DATABASE_URL hiện tại
+  ```
 
 ## Tích hợp Reverse_proxy (đã làm)
 

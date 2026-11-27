@@ -6,6 +6,7 @@ import {
   chatLegal,
   createGeminiChatClientFromEnv,
   FakeLlmClient,
+  type LegalChatMode,
   type LegalChatResult,
   type LlmClient,
 } from '../legal/chat.js';
@@ -29,6 +30,7 @@ export interface LegalChatCliArgs {
   fakeLlm: boolean;
   fakeEmbedder: boolean;
   debug: boolean;
+  mode?: LegalChatMode;
 }
 
 export function parseLegalChatArgs(argv: string[]): LegalChatCliArgs {
@@ -40,12 +42,19 @@ export function parseLegalChatArgs(argv: string[]): LegalChatCliArgs {
     debug: false,
   };
   const parts: string[] = [];
-  for (const a of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
     if (a === '--json') args.json = true;
     else if (a === '--fake-llm') args.fakeLlm = true;
     else if (a === '--fake-embedder') args.fakeEmbedder = true;
     else if (a === '--debug') args.debug = true;
-    else if (a === '--') continue;
+    else if (a === '--mode' && argv[i + 1]) {
+      const m = argv[++i].trim().toLowerCase();
+      if (m !== 'single' && m !== 'claims') {
+        throw new Error(`Giá trị --mode không hợp lệ: ${m} (chỉ nhận single|claims)`);
+      }
+      args.mode = m;
+    } else if (a === '--') continue;
     else if (a.startsWith('-')) {
       throw new Error(`Tham số không hỗ trợ: ${a}`);
     } else {
@@ -54,7 +63,7 @@ export function parseLegalChatArgs(argv: string[]): LegalChatCliArgs {
   }
   args.question = parts.join(' ').trim();
   if (!args.question) {
-    throw new Error('Thiếu câu hỏi. Cách dùng: npm run legal:chat -- "câu hỏi" [--json] [--fake-llm]');
+    throw new Error('Thiếu câu hỏi. Cách dùng: npm run legal:chat -- "câu hỏi" [--mode single|claims] [--json] [--fake-llm]');
   }
   return args;
 }
@@ -110,6 +119,7 @@ async function main(): Promise<void> {
       embedder,
       llm,
       debug: args.debug,
+      ...(args.mode ? { mode: args.mode } : {}),
       env: process.env,
     });
 
