@@ -15,7 +15,10 @@
 
 services:
   postgres:
-    image: postgres:16-alpine
+    # Giữ nguyên PostgreSQL major 16, bổ sung extension pgvector cho Legal RAG (L2).
+    # Lưu ý: pgvector/pgvector:pg16 chạy Debian (UID 999:999), khác postgres:16-alpine (UID 70:70).
+    # Xem docs/runbooks/pgvector.md trước khi nâng cấp /srv/elib/pgdata trên server thật.
+    image: pgvector/pgvector:pg16
     container_name: elib-postgres
     restart: unless-stopped
     environment:

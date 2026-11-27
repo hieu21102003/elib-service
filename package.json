@@ -36,7 +36,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "backfill:previews": "tsx src/scripts/backfill-previews.ts",
-    "backfill:toc": "tsx src/scripts/backfill-toc.ts"
+    "backfill:toc": "tsx src/scripts/backfill-toc.ts",
+    "backfill:legal": "tsx src/scripts/backfill-legal.ts"
   },
   "type": "module",
   "version": "0.1.0"
