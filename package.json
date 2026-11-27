@@ -37,7 +37,8 @@
     "typecheck": "tsc --noEmit",
     "backfill:previews": "tsx src/scripts/backfill-previews.ts",
     "backfill:toc": "tsx src/scripts/backfill-toc.ts",
-    "backfill:legal": "tsx src/scripts/backfill-legal.ts"
+    "backfill:legal": "tsx src/scripts/backfill-legal.ts",
+    "legal:search": "tsx src/scripts/legal-search.ts"
   },
   "type": "module",
   "version": "0.1.0"

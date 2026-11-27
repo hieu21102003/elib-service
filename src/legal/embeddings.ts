@@ -7,10 +7,11 @@ import crypto from 'node:crypto';
 export const DEFAULT_LEGAL_EMBED_DIM = 768;
 
 /**
- * Giới hạn token đầu vào tối đa mặc định theo tài liệu chính thức của `gemini-embedding-001`
- * (ai.google.dev: inputTokenLimit = 2048). Đọc từ LEGAL_EMBED_MAX_TOKENS nếu có.
+ * Giới hạn token đầu vào tối đa mặc định cho `gemini-embedding-001`
+ * (inputTokenLimit chính thức = 2048, trừ 8 token overhead nội bộ theo khuyến nghị Google -> 2040).
+ * Đọc từ LEGAL_EMBED_MAX_TOKENS nếu có.
  */
-export const DEFAULT_LEGAL_EMBED_MAX_TOKENS = 2048;
+export const DEFAULT_LEGAL_EMBED_MAX_TOKENS = 2040;
 
 export function parseLegalEmbedDim(raw?: string): number {
   if (!raw || !raw.trim()) return DEFAULT_LEGAL_EMBED_DIM;
