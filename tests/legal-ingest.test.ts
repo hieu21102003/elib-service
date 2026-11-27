@@ -5,16 +5,21 @@ import path from 'node:path';
 import { describe, it, expect, afterEach } from 'vitest';
 import {
   assertEmbeddingColumnDimMatches,
+  ChunkTokenLimitError,
   DEFAULT_LEGAL_EMBED_DIM,
   DeterministicFakeEmbedder,
   GeminiEmbedder,
   l2Normalize,
 } from '../src/legal/embeddings.js';
 import {
+  enforceTokenLimitsWithAutoSplit,
+  extractCauTruc,
   ingestLegalMarkdownFile,
   ingestLegalTarget,
   parseLegalMarkdown,
   soHieuToSlug,
+  validateClaim,
+  type CauTrucMap,
   type LegalDbClient,
   type LegalDbPool,
 } from '../src/legal/ingest.js';
@@ -37,6 +42,7 @@ interface StoredChunk {
   content: string;
   embed_text: string;
   flags: string[];
+  cau_truc: CauTrucMap;
   embedding: string;
 }
 
@@ -92,7 +98,8 @@ class InMemoryLegalDb implements LegalDbPool {
         content: String(params[11]),
         embed_text: String(params[12]),
         flags: Array.isArray(params[14]) ? (params[14] as string[]) : [],
-        embedding: String(params[15]),
+        cau_truc: typeof params[15] === 'string' ? (JSON.parse(params[15]) as CauTrucMap) : {},
+        embedding: String(params[16]),
       });
       return { rows: [], rowCount: 1 };
     }
@@ -483,6 +490,13 @@ describe('L2.2 GeminiEmbedder & kiểm tra dim cột vector', () => {
         });
       }
 
+      if (url.endsWith(':countTokens')) {
+        return new Response(
+          JSON.stringify({ totalTokens: 12 }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+
       if (url.endsWith(':batchEmbedContents')) {
         const reqs = (body as { requests: unknown[] }).requests;
         return new Response(
@@ -504,6 +518,7 @@ describe('L2.2 GeminiEmbedder & kiểm tra dim cột vector', () => {
       apiKey: 'dummy-test-key',
       model: 'gemini-embedding-001',
       dim: 4,
+      maxTokens: 2048,
       batchSize: 2,
       rpm: 6000,
       baseDelayMs: 10,
@@ -513,16 +528,19 @@ describe('L2.2 GeminiEmbedder & kiểm tra dim cột vector', () => {
       },
     });
 
-    const docVecs = await embedder.embedDocuments(['doc1', 'doc2', 'doc3']);
+    const docVecs = await embedder.embedDocuments(['doc1', 'doc2', 'doc3'], ['k1', 'k2', 'k3']);
     expect(docVecs).toHaveLength(3);
-    // Batch 1 (retry sau 429 -> 2 lần gọi) + Batch 2 (1 lần gọi) = 3 calls
-    expect(calls).toHaveLength(3);
+    const countCalls = calls.filter((c) => c.url.endsWith(':countTokens'));
+    const batchCalls = calls.filter((c) => c.url.endsWith(':batchEmbedContents'));
+    // Lần 1 gọi countTokens bị 429 -> retry -> tổng 4 lần countTokens cho 3 text, + 2 lần batchEmbedContents
+    expect(countCalls.length).toBe(4);
+    expect(batchCalls.length).toBe(2);
     expect(sleepLog.length).toBeGreaterThanOrEqual(1);
-    expect(calls[0].url).toBe(
+    expect(batchCalls[0].url).toBe(
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents'
     );
-    expect(calls[0].headers['x-goog-api-key']).toBe('dummy-test-key');
-    const firstReq = (calls[0].body as { requests: Array<Record<string, unknown>> }).requests[0];
+    expect(batchCalls[0].headers['x-goog-api-key']).toBe('dummy-test-key');
+    const firstReq = (batchCalls[0].body as { requests: Array<Record<string, unknown>> }).requests[0];
     expect(firstReq.model).toBe('models/gemini-embedding-001');
     expect(firstReq.taskType).toBe('RETRIEVAL_DOCUMENT');
     expect(firstReq.outputDimensionality).toBe(4);
@@ -531,11 +549,49 @@ describe('L2.2 GeminiEmbedder & kiểm tra dim cột vector', () => {
     expect(docVecs[0][1]).toBeCloseTo(0.8, 6);
 
     const qVec = await embedder.embedQuery('Luật Đường sắt quy định gì?');
-    expect(calls[3].url).toBe(
+    const queryCalls = calls.filter((c) => c.url.endsWith(':embedContent'));
+    expect(queryCalls).toHaveLength(1);
+    expect(queryCalls[0].url).toBe(
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent'
     );
-    expect((calls[3].body as Record<string, unknown>).taskType).toBe('RETRIEVAL_QUERY');
+    expect((queryCalls[0].body as Record<string, unknown>).taskType).toBe('RETRIEVAL_QUERY');
     expect(qVec).toEqual(l2Normalize([0, 3, 4, 0]));
+  });
+
+  it('embedDocuments ném ChunkTokenLimitError kèm chunk_key & số token khi vượt giới hạn (không cắt ngầm), và countTokens fallback khi 404', async () => {
+    // 1. Model hỗ trợ countTokens và trả vượt giới hạn -> ném ChunkTokenLimitError
+    const overEmbedder = new GeminiEmbedder({
+      apiKey: 'dummy',
+      model: 'gemini-embedding-001',
+      dim: 4,
+      maxTokens: 100,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ totalTokens: 150 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      sleepImpl: async () => undefined,
+    });
+    await expect(
+      overEmbedder.embedDocuments(['văn bản vượt giới hạn'], ['95-2025-QH15#d56'])
+    ).rejects.toThrow(ChunkTokenLimitError);
+    await expect(
+      overEmbedder.embedDocuments(['văn bản vượt giới hạn'], ['95-2025-QH15#d56'])
+    ).rejects.toThrow(/95-2025-QH15#d56.*150.*100/);
+
+    // 2. Endpoint :countTokens trả 404 -> fallback sang ước lượng + biên an toàn và ghi rõ lý do
+    const fallbackEmbedder = new GeminiEmbedder({
+      apiKey: 'dummy',
+      model: 'custom-embed-no-count',
+      dim: 4,
+      maxTokens: 2048,
+      fetchImpl: async () => new Response('Method countTokens not supported', { status: 404 }),
+      sleepImpl: async () => undefined,
+    });
+    const estCounts = await fallbackEmbedder.countTokens(['Xin chào Luật Đường sắt']);
+    expect(fallbackEmbedder.countTokensSupported).toBe(false);
+    expect(fallbackEmbedder.countTokensFallbackReason).toContain('custom-embed-no-count');
+    expect(estCounts[0]).toBeGreaterThan(0);
   });
 
   it('assertEmbeddingColumnDimMatches phát hiện lệch số chiều vector lúc khởi động', async () => {
@@ -593,20 +649,37 @@ describe.skipIf(!existsSync(REAL_DEV_95_PATH))(
 
       const byKey = new Map(res.parsed.chunks.map((c) => [c.chunkKey, c]));
 
-      // Điều 9: có chú thích [2]
+      // Điều 9: có chú thích [2] và cau_truc 2 khoản không điểm
       const d9 = byKey.get('95-2025-QH15#d9')!;
       expect(d9.headingPath).toBe('Luật Đường sắt 95/2025/QH15 – Chương I – Điều 9');
       expect(d9.flags).toContain('co_chu_thich');
       expect(d9.content).toContain('[2]');
       expect(d9.content).toContain('Chú thích: [2]');
+      expect(d9.cauTruc).toEqual({ '1': [], '2': [] });
 
-      // Điều 56: có bảng không tiêu đề + chú thích + sửa đổi luật khác, không còn <!-- -->
+      // Điều 56: có bảng không tiêu đề + chú thích + sửa đổi luật khác, "1.[10]" nằm trong cau_truc, blockquote không vào cau_truc
       const d56 = byKey.get('95-2025-QH15#d56')!;
       expect(d56.headingPath).toBe('Luật Đường sắt 95/2025/QH15 – Chương IV – Điều 56');
       expect(d56.flags).toEqual(['bang', 'bang_khong_co_tieu_de', 'co_chu_thich', 'sua_doi_luat_khac']);
       expect(d56.content).not.toContain('<!--');
       expect(d56.embedText).not.toContain('<!--');
       expect(d56.content).toContain('|   |   |   |');
+      expect(d56.cauTruc).toEqual({
+        '1': [],
+        '2': [],
+        '3': ['a', 'b', 'c'],
+        '4': ['a', 'b'],
+        '5': [],
+      });
+      expect(validateClaim(d56, '1')).toBe(true);
+      expect(validateClaim(d56, '3', 'c')).toBe(true);
+      expect(validateClaim(d56, '4', 'c')).toBe(false);
+
+      // Chú thích cấp Chương/Mục có flag chu_thich_cap_chuong
+      const ccChapIV = byKey.get('95-2025-QH15#cc-Chuong-IV')!;
+      expect(ccChapIV.flags).toEqual(['chu_thich_cap_chuong', 'co_chu_thich']);
+      const ccMuc2 = byKey.get('95-2025-QH15#cc-Chuong-II-Muc-2')!;
+      expect(ccMuc2.flags).toEqual(['chu_thich_cap_chuong', 'co_chu_thich']);
 
       // Kiểm tra toàn bộ chunk không còn comment HTML
       for (const ch of res.parsed.chunks) {
@@ -625,6 +698,180 @@ describe.skipIf(!existsSync(REAL_DEV_95_PATH))(
     });
   }
 );
+
+describe('L2.2b Phần B — cau_truc & validateClaim', () => {
+  it('trích đúng cau_truc cho Điều 56 ("1.[10]"), Điểm a..d,đ,e đúng thứ tự, Điều không Khoản, blockquote bị loại trừ', () => {
+    // 1. Điều kiểu Điều 56 có "1.[10] (được bãi bỏ)" + blockquote chứa "> 5. ..." và "> a) ..."
+    const d56Content = [
+      'Điều 56. Sửa đổi luật liên quan',
+      '',
+      '1.[10] (được bãi bỏ)',
+      '',
+      '2. Sửa đổi mục 3 như sau:',
+      '',
+      '|   |   |   |',
+      '| --- | --- | --- |',
+      '| 3 | Phí đường sắt | Bộ Tài chính |',
+      '',
+      '3. Sửa đổi Luật Giá:',
+      '',
+      'a)[11] Mục 3;',
+      'b) Mục 17;',
+      'c) Mục 36.',
+      '',
+      '4. Sửa đổi Luật Đất đai:',
+      '',
+      '> “a) Điểm trích dẫn trong blockquote không được vào cau_truc;',
+      '> 9. Khoản trích dẫn trong blockquote không được vào cau_truc.”',
+      '',
+      'Chú thích: [10] Bãi bỏ theo Luật Xây dựng.',
+    ].join('\n');
+
+    expect(extractCauTruc(d56Content, { level: 'dieu' })).toEqual({
+      '1': [],
+      '2': [],
+      '3': ['a', 'b', 'c'],
+      '4': [],
+    });
+
+    // 2. Điều có đủ Điểm a, b, c, d, đ, e đúng thứ tự xuất hiện
+    const fullPoints = [
+      'Điều 10. Trách nhiệm',
+      '1. Thực hiện các nhiệm vụ:',
+      'a) Điểm a;',
+      'b) Điểm b;',
+      'c) Điểm c;',
+      'd) Điểm d;',
+      'đ) Điểm đ;',
+      'e) Điểm e.',
+    ].join('\n');
+    const ctFull = extractCauTruc(fullPoints, { level: 'dieu' });
+    expect(ctFull).toEqual({ '1': ['a', 'b', 'c', 'd', 'đ', 'e'] });
+    expect(ctFull['1']).toEqual(['a', 'b', 'c', 'd', 'đ', 'e']);
+
+    // 3. Điều không có Khoản (chỉ đoạn thường) -> {}
+    const plainArticle = 'Điều 1. Phạm vi điều chỉnh\n\nLuật này quy định về hoạt động đường sắt.';
+    expect(extractCauTruc(plainArticle, { level: 'dieu' })).toEqual({});
+
+    // 4. Chunk level khoan / diem chỉ chứa phần mình có
+    expect(
+      extractCauTruc('2. Khoản hai gồm:\na) Điểm a;\nb) Điểm b.', { level: 'khoan', khoanSo: '2' })
+    ).toEqual({ '2': ['a', 'b'] });
+    expect(
+      extractCauTruc('đ) Nội dung điểm đ.', { level: 'diem', khoanSo: '1', diem: 'đ' })
+    ).toEqual({ '1': ['đ'] });
+  });
+
+  it('validateClaim kiểm tra đúng/sai mọi tổ hợp (có khoan, có diem, chỉ diem không khoan, DB snake_case)', () => {
+    const chunkWithKhoan = {
+      cau_truc: { '1': [], '2': ['a', 'b', 'c', 'd', 'đ', 'e'] } as CauTrucMap,
+    };
+    expect(validateClaim(chunkWithKhoan)).toBe(true);
+    expect(validateClaim(chunkWithKhoan, '1')).toBe(true);
+    expect(validateClaim(chunkWithKhoan, 2)).toBe(true);
+    expect(validateClaim(chunkWithKhoan, '3')).toBe(false);
+    expect(validateClaim(chunkWithKhoan, '2', 'đ')).toBe(true);
+    expect(validateClaim(chunkWithKhoan, '2', 'Đ')).toBe(true);
+    expect(validateClaim(chunkWithKhoan, '2', 'g')).toBe(false);
+    expect(validateClaim(chunkWithKhoan, '1', 'a')).toBe(false);
+    // Có Khoản đánh số mà chỉ truyền diem (thiếu khoan) -> PHẢI sai
+    expect(validateClaim(chunkWithKhoan, undefined, 'a')).toBe(false);
+
+    // Chunk không có Khoản nào, chỉ có Điểm trực tiếp
+    const chunkDirectDiem = {
+      cauTruc: extractCauTruc('Điều 7. Danh sách\na) Mục a;\nđ) Mục đ.', { level: 'dieu' }),
+    };
+    expect(chunkDirectDiem.cauTruc).toEqual({ '': ['a', 'đ'] });
+    expect(validateClaim(chunkDirectDiem, undefined, 'a')).toBe(true);
+    expect(validateClaim(chunkDirectDiem, undefined, 'đ')).toBe(true);
+    expect(validateClaim(chunkDirectDiem, undefined, 'b')).toBe(false);
+    expect(validateClaim(chunkDirectDiem, '1', 'a')).toBe(false);
+
+    // Chunk Điều trơn (cau_truc = {})
+    const chunkPlain = { cauTruc: {} as CauTrucMap };
+    expect(validateClaim(chunkPlain)).toBe(true);
+    expect(validateClaim(chunkPlain, '1')).toBe(false);
+    expect(validateClaim(chunkPlain, undefined, 'a')).toBe(false);
+  });
+});
+
+describe('L2.2b Phần C — Tự tách Điều vượt giới hạn token thật & FAIL nếu không tách được', () => {
+  it('tự tách chunk level=dieu vượt maxTokens sang các chunk level=khoan (kèm cau_truc và phân phối chú thích)', async () => {
+    const longArticleMd = `---
+so_hieu: "TEST/0001/NĐ-CP"
+fixture: true
+loai_van_ban: "Nghị định"
+ten_van_ban: "Kiểm thử tự tách theo ngưỡng token thật"
+ngay_ban_hanh: "2026-01-01"
+trang_thai: "con_hieu_luc"
+---
+
+# Nghị định TEST/0001/NĐ-CP — Kiểm thử tự tách
+
+## Chương I. QUY ĐỊNH CHUNG
+
+### Điều 1. Điều dài vượt giới hạn token thật [TEST/0001/NĐ-CP]
+Ngữ cảnh: Nghị định TEST/0001/NĐ-CP – Chương I – Điều 1
+
+1. ${'Nội dung khoản một khá dài nhưng nằm dưới giới hạn khi tách riêng[1]. '.repeat(4)}
+
+2. ${'Nội dung khoản hai khá dài nhưng nằm dưới giới hạn khi tách riêng. '.repeat(4)}
+
+a) Điểm a thuộc khoản hai;
+
+đ) Điểm đ thuộc khoản hai.
+
+Chú thích: [1] Chú thích thuộc khoản 1.
+`;
+
+    const parsed = parseLegalMarkdown(longArticleMd, { allowTestFixtures: true });
+    expect(parsed.levelCounts.dieu).toBe(1);
+    expect(parsed.levelCounts.khoan).toBe(0);
+
+    // Đặt maxTokens = 160 (nhỏ hơn tổng Điều ~250 tok, nhưng lớn hơn từng Khoản ~110 tok)
+    const tightEmbedder = new DeterministicFakeEmbedder(DEFAULT_LEGAL_EMBED_DIM, 'fake-tight', 160);
+    const resolved = await enforceTokenLimitsWithAutoSplit(parsed, tightEmbedder);
+
+    expect(resolved.autoSplitArticles).toEqual(['TEST-0001-ND-CP#d1']);
+    expect(resolved.parsed.levelCounts.dieu).toBe(0);
+    expect(resolved.parsed.levelCounts.khoan).toBe(2);
+    expect(resolved.parsed.chunks.map((c) => c.chunkKey)).toEqual([
+      'TEST-0001-ND-CP#d1#k1',
+      'TEST-0001-ND-CP#d1#k2',
+    ]);
+    // Chú thích [1] được phân phối về Khoản 1
+    expect(resolved.parsed.chunks[0].content).toContain('Chú thích: [1] Chú thích thuộc khoản 1.');
+    expect(resolved.parsed.chunks[0].cauTruc).toEqual({ '1': [] });
+    expect(resolved.parsed.chunks[1].cauTruc).toEqual({ '2': ['a', 'đ'] });
+  });
+
+  it('FAIL rõ ràng với ChunkTokenLimitError nếu Điều vượt giới hạn nhưng không có Khoản để tách', async () => {
+    const unsplittableMd = `---
+so_hieu: "TEST/0002/NĐ-CP"
+fixture: true
+loai_van_ban: "Nghị định"
+ten_van_ban: "Điều dài không có Khoản"
+ngay_ban_hanh: "2026-01-01"
+trang_thai: "con_hieu_luc"
+---
+
+# Nghị định TEST/0002/NĐ-CP — Điều dài không có Khoản
+
+### Điều 1. Đoạn văn dài không có khoản [TEST/0002/NĐ-CP]
+Ngữ cảnh: Nghị định TEST/0002/NĐ-CP – Điều 1
+
+${'Một đoạn văn bản rất dài không hề có số khoản đánh số nào để có thể tách nhỏ ra được. '.repeat(12)}
+`;
+    const parsed = parseLegalMarkdown(unsplittableMd, { allowTestFixtures: true });
+    const tightEmbedder = new DeterministicFakeEmbedder(DEFAULT_LEGAL_EMBED_DIM, 'fake-tight', 100);
+    await expect(enforceTokenLimitsWithAutoSplit(parsed, tightEmbedder)).rejects.toThrow(
+      ChunkTokenLimitError
+    );
+    await expect(enforceTokenLimitsWithAutoSplit(parsed, tightEmbedder)).rejects.toThrow(
+      /TEST-0002-ND-CP#d1.*không có Khoản/
+    );
+  });
+});
 
 const hasDb = !!process.env.DATABASE_URL && process.env.ELIB_RUN_DB_TESTS === '1';
 

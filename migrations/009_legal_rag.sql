@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS legal_documents (
   bi_danh           text[] NOT NULL DEFAULT '{}',
   nguon_url         text,
   dev_only          boolean NOT NULL DEFAULT false,
-  elib_document_id  bigint NULL,
+  elib_document_id  uuid REFERENCES documents(id) ON DELETE SET NULL,
   md_sha256         text NOT NULL,
   embed_model       text NOT NULL,
   ingested_at       timestamptz NOT NULL DEFAULT now()
@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS legal_chunks (
   embed_text        text NOT NULL,
   token_count       int NOT NULL,
   flags             text[] NOT NULL DEFAULT '{}',
+  cau_truc          jsonb NOT NULL DEFAULT '{}'::jsonb,
   embedding         vector(768),
   tsv               tsvector GENERATED ALWAYS AS (to_tsvector('simple', legal_unaccent(embed_text))) STORED,
   UNIQUE (document_id, chunk_key)
@@ -76,7 +77,7 @@ CREATE INDEX IF NOT EXISTS legal_chunks_doc_dieu_khoan_idx
 
 CREATE TABLE IF NOT EXISTS legal_chat_logs (
   id                bigserial PRIMARY KEY,
-  user_id           bigint NOT NULL,
+  user_id           uuid REFERENCES users(id) ON DELETE SET NULL,
   question          text NOT NULL,
   answer            text,
   found             boolean,

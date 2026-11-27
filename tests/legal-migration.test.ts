@@ -10,6 +10,7 @@ import {
 } from '../src/legal/embeddings.js';
 
 const migrationsDir = path.resolve(process.cwd(), 'migrations');
+const initSqlPath = path.join(migrationsDir, '001_init.sql');
 const upSqlPath = path.join(migrationsDir, '009_legal_rag.sql');
 const downSqlPath = path.join(migrationsDir, 'down', '009_legal_rag.down.sql');
 
@@ -26,7 +27,7 @@ describe('Migration 009_legal_rag.sql — kiểm tra cấu trúc tĩnh', () => {
     expect(sqlFiles.some((f) => f.includes('.down.'))).toBe(false);
   });
 
-  it('009_legal_rag.sql khai báo đủ extension, legal_unaccent IMMUTABLE, 3 bảng và 3 index chuẩn', () => {
+  it('009_legal_rag.sql khai báo đủ extension, legal_unaccent IMMUTABLE, khóa uuid FK, cau_truc jsonb và 3 index chuẩn', () => {
     const sql = readFileSync(upSqlPath, 'utf8');
     expect(sql).toMatch(/CREATE EXTENSION IF NOT EXISTS vector/i);
     expect(sql).toMatch(/CREATE EXTENSION IF NOT EXISTS unaccent/i);
@@ -36,11 +37,16 @@ describe('Migration 009_legal_rag.sql — kiểm tra cấu trúc tĩnh', () => {
     expect(sql).toContain('đĐ');
 
     expect(sql).toMatch(/CREATE TABLE IF NOT EXISTS legal_documents/i);
+    expect(sql).toMatch(/elib_document_id\s+uuid\s+REFERENCES\s+documents\(id\)\s+ON DELETE SET NULL/i);
+
     expect(sql).toMatch(/CREATE TABLE IF NOT EXISTS legal_chunks/i);
-    expect(sql).toMatch(/CREATE TABLE IF NOT EXISTS legal_chat_logs/i);
+    expect(sql).toMatch(/cau_truc\s+jsonb\s+NOT NULL\s+DEFAULT\s+'\{\}'::jsonb/i);
     expect(sql).toContain(`vector(${DEFAULT_LEGAL_EMBED_DIM})`);
     expect(sql).toMatch(/GENERATED ALWAYS AS \(to_tsvector\('simple', legal_unaccent\(embed_text\)\)\) STORED/i);
     expect(sql).toMatch(/UNIQUE \(document_id, chunk_key\)/i);
+
+    expect(sql).toMatch(/CREATE TABLE IF NOT EXISTS legal_chat_logs/i);
+    expect(sql).toMatch(/user_id\s+uuid\s+REFERENCES\s+users\(id\)\s+ON DELETE SET NULL/i);
 
     expect(sql).toMatch(/USING gin \(tsv\)/i);
     expect(sql).toMatch(/USING hnsw \(embedding vector_cosine_ops\)/i);
@@ -58,13 +64,17 @@ describe('Migration 009_legal_rag.sql — kiểm tra cấu trúc tĩnh', () => {
 });
 
 describe.skipIf(!hasDb)('Migration 009_legal_rag.sql — kiểm thử lên/xuống trên PostgreSQL thật', () => {
-  it('áp dụng UP, kiểm tra legal_unaccent + vector(768) + FTS/HNSW, rồi DOWN và UP lại sạch sẽ', async () => {
+  it('áp dụng UP, kiểm tra legal_unaccent + uuid FK ON DELETE SET NULL + cau_truc + FTS/HNSW, rồi DOWN và UP lại sạch sẽ', async () => {
     const pool = createPool(process.env.DATABASE_URL!);
+    const initSql = readFileSync(initSqlPath, 'utf8');
     const upSql = readFileSync(upSqlPath, 'utf8');
     const downSql = readFileSync(downSqlPath, 'utf8');
     const fakeEmbedder = new DeterministicFakeEmbedder(DEFAULT_LEGAL_EMBED_DIM);
 
     try {
+      // Đảm bảo bảng users/documents (từ 001_init) đã có trên DB trống
+      await pool.query(initSql);
+
       // 1. Chạy DOWN trước để đảm bảo trạng thái sạch cho migration 009
       await pool.query(downSql);
 
@@ -81,14 +91,30 @@ describe.skipIf(!hasDb)('Migration 009_legal_rag.sql — kiểm thử lên/xuố
       const dbDim = await assertEmbeddingColumnDimMatches(pool, DEFAULT_LEGAL_EMBED_DIM);
       expect(dbDim).toBe(DEFAULT_LEGAL_EMBED_DIM);
 
-      // 5. Ghi thử 1 legal_document + 1 legal_chunk + 1 legal_chat_logs và truy vấn FTS + vector
+      // 5. Tạo user + document thật (uuid) để kiểm tra FK ON DELETE SET NULL
+      const userRes = await pool.query<{ id: string }>(
+        `INSERT INTO users (email, password_hash, role, display_name)
+         VALUES ('mig009-test@example.invalid', 'hash', 'viewer', 'Test 009')
+         RETURNING id`
+      );
+      const userId = userRes.rows[0].id;
+
+      const elibDocRes = await pool.query<{ id: string }>(
+        `INSERT INTO documents (title, slug, created_by)
+         VALUES ('Doc Test 009', 'doc-test-009-mig', $1)
+         RETURNING id`,
+        [userId]
+      );
+      const elibDocId = elibDocRes.rows[0].id;
+
       const docRes = await pool.query<{ id: string }>(
         `INSERT INTO legal_documents (
            so_hieu, loai_van_ban, ten_van_ban, ngay_ban_hanh, trang_thai,
-           dev_only, md_sha256, embed_model
+           dev_only, elib_document_id, md_sha256, embed_model
          )
-         VALUES ('TEST/MIG/009', 'Luật', 'Luật kiểm thử migration', '2026-01-01', 'con_hieu_luc', true, 'sha256-test', 'fake')
-         RETURNING id`
+         VALUES ('TEST/MIG/009', 'Luật', 'Luật kiểm thử migration', '2026-01-01', 'con_hieu_luc', true, $1, 'sha256-test', 'fake')
+         RETURNING id`,
+        [elibDocId]
       );
       const docId = Number(docRes.rows[0].id);
       const vec = formatPgVector(await fakeEmbedder.embedQuery('Điều đường sắt'), DEFAULT_LEGAL_EMBED_DIM);
@@ -96,26 +122,45 @@ describe.skipIf(!hasDb)('Migration 009_legal_rag.sql — kiểm thử lên/xuố
       await pool.query(
         `INSERT INTO legal_chunks (
            document_id, chunk_key, position, level, dieu_so, heading_path,
-           content, embed_text, token_count, flags, embedding
+           content, embed_text, token_count, flags, cau_truc, embedding
          )
          VALUES ($1, 'TEST-MIG-009#d1', 0, 'dieu', '1', 'Luật TEST/MIG/009 – Điều 1',
-                 'Điều đường sắt quốc gia', 'Luật TEST/MIG/009 – Điều 1\nĐiều đường sắt quốc gia',
-                 12, ARRAY['co_chu_thich'], $2::vector)`,
+                 '1. Điều đường sắt quốc gia', 'Luật TEST/MIG/009 – Điều 1\n1. Điều đường sắt quốc gia',
+                 12, ARRAY['co_chu_thich'], '{"1": []}'::jsonb, $2::vector)`,
         [docId, vec]
       );
 
-      const ftsRes = await pool.query<{ chunk_key: string }>(
-        `SELECT chunk_key FROM legal_chunks
+      const ftsRes = await pool.query<{ chunk_key: string; cau_truc: Record<string, string[]> }>(
+        `SELECT chunk_key, cau_truc FROM legal_chunks
           WHERE document_id = $1
             AND tsv @@ plainto_tsquery('simple', legal_unaccent('điều đường'))`,
         [docId]
       );
-      expect(ftsRes.rows.map((r) => r.chunk_key)).toEqual(['TEST-MIG-009#d1']);
+      expect(ftsRes.rows).toEqual([{ chunk_key: 'TEST-MIG-009#d1', cau_truc: { '1': [] } }]);
 
-      await pool.query(
+      const logRes = await pool.query<{ id: string }>(
         `INSERT INTO legal_chat_logs (user_id, question, answer, found, model, latency_ms)
-         VALUES (1, 'Hỏi thử', 'Đáp thử', true, 'fake', 15)`
+         VALUES ($1, 'Hỏi thử', 'Đáp thử', true, 'fake', 15)
+         RETURNING id`,
+        [userId]
       );
+      const logId = Number(logRes.rows[0].id);
+
+      // Xóa documents và users -> xác nhận ON DELETE SET NULL giữ nguyên legal_documents & legal_chat_logs
+      await pool.query('DELETE FROM documents WHERE id = $1', [elibDocId]);
+      await pool.query('DELETE FROM users WHERE id = $1', [userId]);
+
+      const afterDelDoc = await pool.query<{ elib_document_id: string | null }>(
+        'SELECT elib_document_id FROM legal_documents WHERE id = $1',
+        [docId]
+      );
+      expect(afterDelDoc.rows[0].elib_document_id).toBeNull();
+
+      const afterDelLog = await pool.query<{ user_id: string | null }>(
+        'SELECT user_id FROM legal_chat_logs WHERE id = $1',
+        [logId]
+      );
+      expect(afterDelLog.rows[0].user_id).toBeNull();
 
       // 6. Chạy DOWN -> kiểm tra toàn bộ bảng/hàm đã gỡ
       await pool.query(downSql);

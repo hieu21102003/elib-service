@@ -4,6 +4,7 @@ import path from 'node:path';
 import type pg from 'pg';
 import { z } from 'zod';
 import {
+  ChunkTokenLimitError,
   formatPgVector,
   type Embedder,
   type Queryable,
@@ -40,6 +41,9 @@ export const LegalFrontmatterSchema = z.object({
 
 export type LegalFrontmatter = z.infer<typeof LegalFrontmatterSchema>;
 
+/** Cấu trúc Khoản -> danh sách Điểm theo thứ tự xuất hiện (ví dụ { "1": [], "3": ["a", "b", "c"] }). */
+export type CauTrucMap = Record<string, string[]>;
+
 export interface ParsedLegalChunk {
   chunkKey: string;
   position: number;
@@ -55,6 +59,7 @@ export interface ParsedLegalChunk {
   embedText: string;
   tokenCount: number;
   flags: string[];
+  cauTruc: CauTrucMap;
   /** Danh sách số Khoản ngoài blockquote phát hiện được trong chunk (phục vụ kiểm tra parser). */
   detectedKhoanNumbers: string[];
   /** Danh sách chữ cái Điểm ngoài blockquote phát hiện được trong chunk. */
@@ -95,6 +100,9 @@ export interface IngestFileResult {
   documentId: number | null;
   chunkCount: number;
   levelCounts: Record<LegalChunkLevel, number>;
+  autoSplitArticles: string[];
+  totalEmbedTokens: number;
+  embedDurationMs: number;
   parsed: ParsedLegalDocument;
 }
 
@@ -376,14 +384,145 @@ const RE_H3_PHU_LUC = /^Phụ\s+lục(?:\s+([IVXLCDM]+|\d+|[A-Z]))?$/i;
 const RE_H4_KHOAN = /^Khoản\s+(\d+[a-zđ]?)\s*[–-]\s*Điều\s+(\d+[a-zđ]?)$/i;
 const RE_H5_DIEM = /^Điểm\s+([a-zđ])\s*[–-]\s*Khoản\s+(\d+[a-zđ]?)\s*[–-]\s*Điều\s+(\d+[a-zđ]?)$/i;
 
-// Khoản bắt đầu ở cột 0 ("1. ", "2. ", "1.[10] ") và Điểm ("a) ", "đ) ") — KHÔNG khớp blockquote ">"
-const RE_KHOAN_LINE = /^(\d+[a-zđ]?)\.(?:\[\d+\])?\s+/;
-const RE_DIEM_LINE = /^([a-zđ])\)(?:\[\d+\])?\s+/;
+// Khoản bắt đầu ở cột 0 ("1. ", "1.[10] ", "1a. ") và Điểm ("a) ", "đ) ", "a)[3] ") — KHÔNG khớp blockquote ">"
+const RE_KHOAN_LINE = /^(\d+[a-zđ]?)\.(?=\s|\[)/;
+const RE_DIEM_LINE = /^([a-zđ])\)(?=\s|\[)/;
 const RE_HTML_COMMENT = /^<!--\s*(.*?)\s*-->$/;
 const RE_GFM_SEP = /^\|[\s:\-|]+\|$/;
 const RE_CHU_THICH_LINE = /^Chú\s+thích\s*:/i;
+const RE_CHU_THICH_NUM = /^Chú\s+thích\s*:\s*\[(\d+)\]/i;
 const RE_AMEND_OTHER_LAW =
   /(?:sửa\s+đổi|bổ\s+sung|thay\s+thế|bãi\s+bỏ)[^\n]{0,220}?(?:của|tại)[^\n]{0,160}?(?:Luật|Bộ\s+luật|Nghị\s+định|Thông\s+tư|Pháp\s+lệnh|Nghị\s+quyết|các\s+luật\s+có\s+liên\s+quan)[^\n]{0,280}?(?:như\s+sau\s*:|$)/i;
+
+/**
+ * Tính `cau_truc` (bản đồ `khoan -> [diem theo thứ tự xuất hiện]`) từ nội dung chunk.
+ * - Chỉ tính dòng NGOÀI blockquote (`>`), ngoài bảng GFM/HTML và ngoài dòng `Chú thích:`.
+ * - Chịu được chú thích dính liền sau số/chữ: `1.[10]`, `a)[3]`.
+ * - Chunk level `khoan`/`diem`: chỉ chứa phần Khoản/Điểm mà chunk đó sở hữu.
+ * - Điều không có Khoản/Điểm (chỉ đoạn thường) hoặc chunk `can_cu`/`phu_luc`: trả `{}`.
+ */
+export function extractCauTruc(
+  content: string,
+  context: {
+    level?: LegalChunkLevel;
+    khoanSo?: string | null;
+    diem?: string | null;
+  } = {}
+): CauTrucMap {
+  if (context.level === 'can_cu' || context.level === 'phu_luc') {
+    return {};
+  }
+
+  const cauTruc: CauTrucMap = {};
+  let currentKhoan: string | null =
+    context.level === 'diem' && context.khoanSo ? context.khoanSo : null;
+  let inHtmlTable = false;
+
+  for (const rawLine of content.split('\n')) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    if (trimmed.startsWith('<table')) {
+      inHtmlTable = true;
+    }
+    if (inHtmlTable) {
+      if (trimmed.includes('</table>')) {
+        inHtmlTable = false;
+      }
+      continue;
+    }
+
+    // Tuyệt đối bỏ qua dòng blockquote (>), bảng GFM (|), dòng Chú thích
+    if (rawLine.startsWith('>') || trimmed.startsWith('|') || RE_CHU_THICH_LINE.test(trimmed)) {
+      continue;
+    }
+
+    const mk = RE_KHOAN_LINE.exec(rawLine);
+    if (mk) {
+      currentKhoan = mk[1];
+      if (!Object.prototype.hasOwnProperty.call(cauTruc, currentKhoan)) {
+        cauTruc[currentKhoan] = [];
+      }
+      continue;
+    }
+
+    const md = RE_DIEM_LINE.exec(rawLine);
+    if (md) {
+      const letter = md[1];
+      const key =
+        currentKhoan !== null
+          ? currentKhoan
+          : context.level === 'khoan' && context.khoanSo
+            ? context.khoanSo
+            : '';
+      if (!Object.prototype.hasOwnProperty.call(cauTruc, key)) {
+        cauTruc[key] = [];
+      }
+      if (!cauTruc[key].includes(letter)) {
+        cauTruc[key].push(letter);
+      }
+    }
+  }
+
+  // Nếu là chunk level='diem' mà không khớp được dòng điểm (vd văn bản rút gọn), vẫn bảo toàn metadata diem nếu có
+  if (
+    context.level === 'diem' &&
+    context.khoanSo &&
+    context.diem &&
+    Object.keys(cauTruc).length === 0
+  ) {
+    cauTruc[context.khoanSo] = [context.diem];
+  }
+
+  return cauTruc;
+}
+
+/**
+ * Kiểm tra trích dẫn (claim) Khoản / Điểm có thực sự tồn tại trong `cau_truc` của chunk hay không.
+ * - Không truyền cả `khoan` lẫn `diem`: hợp lệ (chỉ trích dẫn cấp Điều/chunk).
+ * - Chỉ truyền `khoan`: `khoan` phải là khóa tồn tại trong `cau_truc`.
+ * - Truyền cả `khoan` và `diem`: `khoan` phải tồn tại và `diem` phải nằm trong danh sách Điểm của Khoản đó.
+ * - Chỉ truyền `diem` (không có `khoan`): hợp lệ CHỈ KHI chunk không có bất kỳ Khoản đánh số nào
+ *   và `diem` tồn tại trong danh sách Điểm trực tiếp (`cau_truc[""]`).
+ */
+export function validateClaim(
+  chunk: { cauTruc?: CauTrucMap; cau_truc?: CauTrucMap },
+  khoan?: string | number | null,
+  diem?: string | null
+): boolean {
+  const cauTruc = chunk.cauTruc ?? chunk.cau_truc ?? {};
+  const k =
+    khoan !== undefined && khoan !== null && String(khoan).trim() !== ''
+      ? String(khoan).trim()
+      : null;
+  const d =
+    diem !== undefined && diem !== null && String(diem).trim() !== ''
+      ? String(diem).trim().toLowerCase()
+      : null;
+
+  if (k === null && d === null) {
+    return true;
+  }
+
+  if (k !== null) {
+    if (!Object.prototype.hasOwnProperty.call(cauTruc, k)) {
+      return false;
+    }
+    if (d === null) {
+      return true;
+    }
+    const points = cauTruc[k];
+    return Array.isArray(points) && points.includes(d);
+  }
+
+  // Chỉ có diem mà không có khoan -> hợp lệ CHỈ KHI chunk không có Khoản nào
+  const numberedKhoans = Object.keys(cauTruc).filter((key) => key !== '');
+  if (numberedKhoans.length > 0) {
+    return false;
+  }
+  const directPoints = cauTruc[''];
+  return Array.isArray(directPoints) && directPoints.includes(d!);
+}
 
 function stripSoHieuSuffix(headingText: string, soHieu: string): string {
   const suffix = `[${soHieu}]`;
@@ -409,6 +548,8 @@ interface RawChunkDraft {
   hasChildren: boolean;
   /** Tiêu đề hiển thị ở đầu content cho chunk level='dieu' (giúp FTS & embedding khớp tên Điều). */
   titleLead: string | null;
+  /** Các flag bổ sung từ bước phân tích cấu trúc (vd 'chu_thich_cap_chuong'). */
+  extraFlags?: string[];
 }
 
 function buildHeadingPath(parts: Array<string | null | undefined>): string {
@@ -511,21 +652,32 @@ function finalizeDraft(
     content = bodyText;
   }
 
-  // Phát hiện Điều sửa đổi/bổ sung luật/nghị định khác
-  const checkAmendText = `${draft.dieuTen ?? ''}\n${content}`;
-  if (
-    RE_AMEND_OTHER_LAW.test(checkAmendText) &&
-    (/như\s+sau\s*:/i.test(content) ||
-      /(?:sửa\s+đổi|bổ\s+sung|bãi\s+bỏ)[^\n]*(?:của\s+các\s+luật|của\s+Luật|của\s+Nghị\s+định)/i.test(
-        draft.dieuTen ?? ''
-      ))
-  ) {
-    flagsSet.add('sua_doi_luat_khac');
+  // Phát hiện Điều/Khoản/Điểm sửa đổi/bổ sung luật/nghị định khác (không gán cho can_cu)
+  if (draft.level !== 'can_cu') {
+    const checkAmendText = `${draft.dieuTen ?? ''}\n${content}`;
+    if (
+      RE_AMEND_OTHER_LAW.test(checkAmendText) &&
+      (/như\s+sau\s*:/i.test(content) ||
+        /(?:sửa\s+đổi|bổ\s+sung|bãi\s+bỏ)[^\n]*(?:của\s+các\s+luật|của\s+Luật|của\s+Nghị\s+định)/i.test(
+          draft.dieuTen ?? ''
+        ))
+    ) {
+      flagsSet.add('sua_doi_luat_khac');
+    }
+  }
+
+  for (const f of draft.extraFlags ?? []) {
+    flagsSet.add(f);
   }
 
   const embedText = content ? `${draft.headingPath}\n${content}` : draft.headingPath;
   const tokenCount = estimateTokens(embedText);
   const flags = Array.from(flagsSet).sort();
+  const cauTruc = extractCauTruc(content, {
+    level: draft.level,
+    khoanSo: draft.khoanSo,
+    diem: draft.diem,
+  });
 
   return {
     chunkKey: draft.chunkKey,
@@ -542,6 +694,7 @@ function finalizeDraft(
     embedText,
     tokenCount,
     flags,
+    cauTruc,
     detectedKhoanNumbers,
     detectedDiemLetters,
   };
@@ -625,6 +778,7 @@ export function parseLegalMarkdown(
       rawLines: pendingChapterFootnotes.map((x) => x.line),
       hasChildren: false,
       titleLead: null,
+      extraFlags: ['chu_thich_cap_chuong'],
     });
     pendingChapterFootnotes = [];
   }
@@ -955,9 +1109,235 @@ export function parseLegalMarkdown(
 }
 
 /**
+ * Tách một chunk cấp `dieu` vượt giới hạn token thật thành các chunk cấp `khoan`.
+ * Trả `null` nếu Điều không có Khoản đánh số (cột 0 ngoài blockquote) để tách.
+ */
+export function splitOversizedArticleChunk(
+  chunk: ParsedLegalChunk,
+  slug: string
+): ParsedLegalChunk[] | null {
+  if (chunk.level !== 'dieu' || !chunk.dieuSo) {
+    return null;
+  }
+
+  const lines = chunk.content.split('\n');
+  // Bỏ dòng titleLead ("Điều N. Tên điều") ở dòng 0 nếu khớp
+  let startIdx = 0;
+  if (lines.length > 0 && /^Điều\s+\d+[a-zđ]?(?:\.|\s|$)/.test(lines[0].trim())) {
+    startIdx = 1;
+    while (startIdx < lines.length && lines[startIdx].trim() === '') startIdx++;
+  }
+
+  const introLines: string[] = [];
+  const footnoteLines: string[] = [];
+  const clauseGroups: Array<{ khoanSo: string; lines: string[] }> = [];
+  let activeClause: { khoanSo: string; lines: string[] } | null = null;
+  let inHtmlTable = false;
+
+  for (let i = startIdx; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (trimmed.startsWith('<table')) inHtmlTable = true;
+    if (inHtmlTable) {
+      if (activeClause) activeClause.lines.push(rawLine);
+      else introLines.push(rawLine);
+      if (trimmed.includes('</table>')) inHtmlTable = false;
+      continue;
+    }
+
+    if (RE_CHU_THICH_LINE.test(trimmed)) {
+      footnoteLines.push(rawLine);
+      continue;
+    }
+
+    if (!rawLine.startsWith('>') && !trimmed.startsWith('|')) {
+      const mk = RE_KHOAN_LINE.exec(rawLine);
+      if (mk) {
+        activeClause = { khoanSo: mk[1], lines: [rawLine] };
+        clauseGroups.push(activeClause);
+        continue;
+      }
+    }
+
+    if (activeClause) {
+      activeClause.lines.push(rawLine);
+    } else {
+      introLines.push(rawLine);
+    }
+  }
+
+  if (clauseGroups.length === 0) {
+    return null;
+  }
+
+  // Bảo toàn flag bang_khong_co_tieu_de / bang_can_ra_soat nếu bảng gốc có cờ này (comment đã bị gỡ ở lượt parse đầu)
+  const inheritedTableFlags = chunk.flags.filter(
+    (f) => f === 'bang_khong_co_tieu_de' || f === 'bang_can_ra_soat'
+  );
+
+  const result: ParsedLegalChunk[] = [];
+  const cleanIntro = introLines.join('\n').trim();
+  if (cleanIntro) {
+    const introDraft: RawChunkDraft = {
+      chunkKey: chunk.chunkKey,
+      level: 'dieu',
+      chuong: chunk.chuong,
+      muc: chunk.muc,
+      dieuSo: chunk.dieuSo,
+      dieuTen: chunk.dieuTen,
+      khoanSo: null,
+      diem: null,
+      headingPath: chunk.headingPath,
+      rawLines: introLines,
+      hasChildren: true,
+      titleLead: chunk.dieuTen ? `Điều ${chunk.dieuSo}. ${chunk.dieuTen}` : `Điều ${chunk.dieuSo}`,
+    };
+    result.push(finalizeDraft(introDraft, 0));
+  }
+
+  // Phân phối chú thích về các Khoản có tham chiếu `[n]` tương ứng
+  const matchedFootnotes = new Set<number>();
+  for (const grp of clauseGroups) {
+    const grpText = grp.lines.join('\n');
+    const attachedFns: string[] = [];
+    footnoteLines.forEach((fnLine, fnIdx) => {
+      const mNum = RE_CHU_THICH_NUM.exec(fnLine.trim());
+      if (mNum && grpText.includes(`[${mNum[1]}]`)) {
+        attachedFns.push(fnLine);
+        matchedFootnotes.add(fnIdx);
+      }
+    });
+    const combinedLines = attachedFns.length > 0 ? [...grp.lines, '', ...attachedFns] : [...grp.lines];
+    const hasTableInClause = grp.lines.some((l) => l.trim().startsWith('|') || l.trim().startsWith('<table'));
+    const clauseDraft: RawChunkDraft = {
+      chunkKey: `${slug}#d${chunk.dieuSo}#k${grp.khoanSo}`,
+      level: 'khoan',
+      chuong: chunk.chuong,
+      muc: chunk.muc,
+      dieuSo: chunk.dieuSo,
+      dieuTen: chunk.dieuTen,
+      khoanSo: grp.khoanSo,
+      diem: null,
+      headingPath: buildHeadingPath([chunk.headingPath, `Khoản ${grp.khoanSo}`]),
+      rawLines: combinedLines,
+      hasChildren: false,
+      titleLead: null,
+      extraFlags: hasTableInClause ? inheritedTableFlags : undefined,
+    };
+    result.push(finalizeDraft(clauseDraft, result.length));
+  }
+
+  // Chú thích còn sót chưa khớp tham chiếu trong Khoản nào -> gắn vào chunk cuối để không mất dữ liệu
+  const leftoverFns = footnoteLines.filter((_, idx) => !matchedFootnotes.has(idx));
+  if (leftoverFns.length > 0 && result.length > 0) {
+    const last = result[result.length - 1];
+    const mergedContent = `${last.content}\n\n${leftoverFns.join('\n\n')}`.trim();
+    const mergedEmbed = `${last.headingPath}\n${mergedContent}`;
+    const mergedFlags = Array.from(new Set([...last.flags, 'co_chu_thich'])).sort();
+    result[result.length - 1] = {
+      ...last,
+      content: mergedContent,
+      embedText: mergedEmbed,
+      tokenCount: estimateTokens(mergedEmbed),
+      flags: mergedFlags,
+    };
+  }
+
+  return result;
+}
+
+/**
+ * Kiểm tra giới hạn token thật bằng `embedder.countTokens`:
+ * - Nếu chunk cấp `dieu` vượt `embedder.maxTokens`: tự tách theo `khoan` và đếm lại.
+ * - Nếu không tách được (không có Khoản) hoặc chunk sau tách / chunk không phải `dieu` vẫn vượt giới hạn:
+ *   ném `ChunkTokenLimitError` (FAIL ingest văn bản, KHÔNG cắt ngầm, KHÔNG bỏ qua).
+ */
+export async function enforceTokenLimitsWithAutoSplit(
+  parsed: ParsedLegalDocument,
+  embedder: Embedder
+): Promise<{
+  parsed: ParsedLegalDocument;
+  realTokenCounts: number[];
+  autoSplitArticles: string[];
+}> {
+  const initialCounts = await embedder.countTokens(parsed.chunks.map((c) => c.embedText));
+  const finalChunks: ParsedLegalChunk[] = [];
+  const finalCounts: number[] = [];
+  const autoSplitArticles: string[] = [];
+
+  for (let i = 0; i < parsed.chunks.length; i++) {
+    const ch = parsed.chunks[i];
+    const realTok = initialCounts[i];
+    if (realTok <= embedder.maxTokens) {
+      finalChunks.push({ ...ch, position: finalChunks.length, tokenCount: realTok });
+      finalCounts.push(realTok);
+      continue;
+    }
+
+    // Vượt giới hạn thật!
+    if (ch.level === 'dieu') {
+      const splitChunks = splitOversizedArticleChunk(ch, parsed.soHieuSlug);
+      if (!splitChunks || splitChunks.length === 0) {
+        throw new ChunkTokenLimitError(
+          ch.chunkKey,
+          realTok,
+          embedder.maxTokens,
+          `văn bản ${parsed.frontmatter.so_hieu}: Điều không có Khoản đánh số để tự tách`
+        );
+      }
+      const splitCounts = await embedder.countTokens(splitChunks.map((s) => s.embedText));
+      for (let j = 0; j < splitChunks.length; j++) {
+        if (splitCounts[j] > embedder.maxTokens) {
+          throw new ChunkTokenLimitError(
+            splitChunks[j].chunkKey,
+            splitCounts[j],
+            embedder.maxTokens,
+            `văn bản ${parsed.frontmatter.so_hieu}: đã tự tách theo Khoản nhưng Khoản vẫn vượt giới hạn`
+          );
+        }
+        finalChunks.push({ ...splitChunks[j], position: finalChunks.length, tokenCount: splitCounts[j] });
+        finalCounts.push(splitCounts[j]);
+      }
+      autoSplitArticles.push(ch.chunkKey);
+      continue;
+    }
+
+    throw new ChunkTokenLimitError(
+      ch.chunkKey,
+      realTok,
+      embedder.maxTokens,
+      `văn bản ${parsed.frontmatter.so_hieu}, level=${ch.level} không thể tự tách theo Khoản`
+    );
+  }
+
+  const levelCounts: Record<LegalChunkLevel, number> = {
+    dieu: 0,
+    khoan: 0,
+    diem: 0,
+    phu_luc: 0,
+    can_cu: 0,
+  };
+  for (const c of finalChunks) {
+    levelCounts[c.level] += 1;
+  }
+
+  return {
+    parsed: {
+      ...parsed,
+      chunks: finalChunks,
+      levelCounts,
+    },
+    realTokenCounts: finalCounts,
+    autoSplitArticles,
+  };
+}
+
+/**
  * Nạp 1 file Markdown pháp luật vào PostgreSQL (idempotent theo md_sha256 + embed_model).
  * - Nếu md_sha256 & embed_model không đổi (và không truyền `--rebuild`): bỏ qua, không gọi Embedder.
- * - Nếu thay đổi hoặc `--rebuild`: tạo embedding mới rồi xóa chunk cũ + ghi chunk mới trong 1 transaction.
+ * - Nếu thay đổi hoặc `--rebuild`: kiểm tra token thật (tự tách Điều vượt ngưỡng nếu có Khoản),
+ *   tạo embedding mới rồi xóa chunk cũ + ghi chunk mới trong 1 transaction.
  */
 export async function ingestLegalMarkdownFile(
   pool: LegalDbPool,
@@ -966,8 +1346,8 @@ export async function ingestLegalMarkdownFile(
   options: IngestRunOptions = {}
 ): Promise<IngestFileResult> {
   const mdText = await readFile(filePath, 'utf8');
-  const parsed = parseLegalMarkdown(mdText, { ...options, filePath });
-  const fm = parsed.frontmatter;
+  const parsedRaw = parseLegalMarkdown(mdText, { ...options, filePath });
+  const fm = parsedRaw.frontmatter;
 
   const existingRes = await pool.query<{
     id: string | number;
@@ -978,20 +1358,23 @@ export async function ingestLegalMarkdownFile(
   const existing = existingRes.rows[0];
   if (
     existing &&
-    existing.md_sha256 === parsed.mdSha256 &&
+    existing.md_sha256 === parsedRaw.mdSha256 &&
     existing.embed_model === embedder.model &&
     !options.rebuild
   ) {
     return {
       filePath,
       soHieu: fm.so_hieu,
-      mdSha256: parsed.mdSha256,
-      devOnly: parsed.devOnly,
+      mdSha256: parsedRaw.mdSha256,
+      devOnly: parsedRaw.devOnly,
       status: 'skipped',
       documentId: Number(existing.id),
-      chunkCount: parsed.chunks.length,
-      levelCounts: parsed.levelCounts,
-      parsed,
+      chunkCount: parsedRaw.chunks.length,
+      levelCounts: parsedRaw.levelCounts,
+      autoSplitArticles: [],
+      totalEmbedTokens: 0,
+      embedDurationMs: 0,
+      parsed: parsedRaw,
     };
   }
 
@@ -999,18 +1382,35 @@ export async function ingestLegalMarkdownFile(
     return {
       filePath,
       soHieu: fm.so_hieu,
-      mdSha256: parsed.mdSha256,
-      devOnly: parsed.devOnly,
+      mdSha256: parsedRaw.mdSha256,
+      devOnly: parsedRaw.devOnly,
       status: 'dry_run',
       documentId: existing ? Number(existing.id) : null,
-      chunkCount: parsed.chunks.length,
-      levelCounts: parsed.levelCounts,
-      parsed,
+      chunkCount: parsedRaw.chunks.length,
+      levelCounts: parsedRaw.levelCounts,
+      autoSplitArticles: [],
+      totalEmbedTokens: 0,
+      embedDurationMs: 0,
+      parsed: parsedRaw,
     };
   }
 
+  // Đếm token thật & tự tách Điều nếu vượt giới hạn (ném lỗi nếu không tách được)
+  const t0 = Date.now();
+  const { parsed, realTokenCounts, autoSplitArticles } = await enforceTokenLimitsWithAutoSplit(
+    parsedRaw,
+    embedder
+  );
+
   // Tạo embeddings NGOÀI transaction để không giữ khóa DB khi gọi API mạng
-  const vectors = await embedder.embedDocuments(parsed.chunks.map((c) => c.embedText));
+  const vectors = await embedder.embedDocuments(
+    parsed.chunks.map((c) => c.embedText),
+    parsed.chunks.map((c) => c.chunkKey),
+    realTokenCounts
+  );
+  const embedDurationMs = Date.now() - t0;
+  const totalEmbedTokens = realTokenCounts.reduce((acc, n) => acc + n, 0);
+
   if (vectors.length !== parsed.chunks.length) {
     throw new Error(
       `Embedder trả ${vectors.length} vector nhưng có ${parsed.chunks.length} chunk cho ${fm.so_hieu}`
@@ -1079,9 +1479,9 @@ export async function ingestLegalMarkdownFile(
         `INSERT INTO legal_chunks (
            document_id, chunk_key, position, level,
            chuong, muc, dieu_so, dieu_ten, khoan_so, diem,
-           heading_path, content, embed_text, token_count, flags, embedding
+           heading_path, content, embed_text, token_count, flags, cau_truc, embedding
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::vector)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17::vector)`,
         [
           documentId,
           ch.chunkKey,
@@ -1098,6 +1498,7 @@ export async function ingestLegalMarkdownFile(
           ch.embedText,
           ch.tokenCount,
           ch.flags,
+          JSON.stringify(ch.cauTruc),
           vecLiteral,
         ]
       );
@@ -1120,6 +1521,9 @@ export async function ingestLegalMarkdownFile(
     documentId,
     chunkCount: parsed.chunks.length,
     levelCounts: parsed.levelCounts,
+    autoSplitArticles,
+    totalEmbedTokens,
+    embedDurationMs,
     parsed,
   };
 }

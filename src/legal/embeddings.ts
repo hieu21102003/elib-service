@@ -6,6 +6,12 @@ import crypto from 'node:crypto';
  */
 export const DEFAULT_LEGAL_EMBED_DIM = 768;
 
+/**
+ * Giới hạn token đầu vào tối đa mặc định theo tài liệu chính thức của `gemini-embedding-001`
+ * (ai.google.dev: inputTokenLimit = 2048). Đọc từ LEGAL_EMBED_MAX_TOKENS nếu có.
+ */
+export const DEFAULT_LEGAL_EMBED_MAX_TOKENS = 2048;
+
 export function parseLegalEmbedDim(raw?: string): number {
   if (!raw || !raw.trim()) return DEFAULT_LEGAL_EMBED_DIM;
   const n = Number.parseInt(raw.trim(), 10);
@@ -15,12 +21,52 @@ export function parseLegalEmbedDim(raw?: string): number {
   return n;
 }
 
+export function parseLegalEmbedMaxTokens(raw?: string): number {
+  if (!raw || !raw.trim()) return DEFAULT_LEGAL_EMBED_MAX_TOKENS;
+  const n = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`LEGAL_EMBED_MAX_TOKENS không hợp lệ: "${raw}" (phải là số nguyên dương)`);
+  }
+  return n;
+}
+
 export const LEGAL_EMBED_DIM = parseLegalEmbedDim(process.env.LEGAL_EMBED_DIM);
+export const LEGAL_EMBED_MAX_TOKENS = parseLegalEmbedMaxTokens(process.env.LEGAL_EMBED_MAX_TOKENS);
+
+/** Lỗi rõ ràng khi có chunk vượt quá giới hạn token đầu vào của model embedding (không cắt ngầm, không bỏ qua). */
+export class ChunkTokenLimitError extends Error {
+  public readonly chunkKey: string;
+  public readonly tokenCount: number;
+  public readonly maxTokens: number;
+
+  constructor(chunkKey: string, tokenCount: number, maxTokens: number, extra?: string) {
+    const base =
+      `Chunk "${chunkKey}" vượt giới hạn token khi embed: ${tokenCount} token > giới hạn ${maxTokens} token` +
+      (extra ? ` (${extra})` : '') +
+      '. Không cắt ngầm và không tự bỏ qua.';
+    super(base);
+    this.name = 'ChunkTokenLimitError';
+    this.chunkKey = chunkKey;
+    this.tokenCount = tokenCount;
+    this.maxTokens = maxTokens;
+  }
+}
 
 export interface Embedder {
   readonly model: string;
   readonly dim: number;
-  embedDocuments(texts: string[]): Promise<number[][]>;
+  readonly maxTokens: number;
+  /** Đếm số token thật bằng API chính thức của model (hoặc ước lượng + biên an toàn nếu model không hỗ trợ). */
+  countTokens(texts: string[]): Promise<number[]>;
+  /**
+   * Tạo embedding cho danh sách chunk văn bản.
+   * Phải ném `ChunkTokenLimitError` nếu bất kỳ chunk nào vượt `maxTokens`.
+   */
+  embedDocuments(
+    texts: string[],
+    chunkKeys?: string[],
+    knownTokenCounts?: number[]
+  ): Promise<number[][]>;
   embedQuery(text: string): Promise<number[]>;
 }
 
@@ -108,6 +154,7 @@ export interface GeminiEmbedderOptions {
   apiKey: string;
   model: string;
   dim?: number;
+  maxTokens?: number;
   batchSize?: number;
   rpm?: number;
   maxRetries?: number;
@@ -127,6 +174,11 @@ interface GeminiSingleEmbedResponse {
   error?: { code?: number; message?: string; status?: string };
 }
 
+interface GeminiCountTokensResponse {
+  totalTokens?: number;
+  error?: { code?: number; message?: string; status?: string };
+}
+
 const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 const GEMINI_MAX_BATCH_SIZE = 100;
 
@@ -143,8 +195,15 @@ function normalizeModelId(raw: string): { shortName: string; resourceName: strin
   return { shortName, resourceName: `models/${shortName}` };
 }
 
+/** Ước lượng token dự phòng (+15% biên an toàn) chỉ dùng khi endpoint :countTokens không hỗ trợ model. */
+function estimateTokensWithSafetyMargin(text: string): number {
+  if (!text) return 0;
+  return Math.ceil((text.length / 3.5) * 1.15);
+}
+
 /**
  * Gemini API Embedder (REST v1beta — đối chiếu tài liệu chính thức ai.google.dev):
+ * - Đếm token:      POST /v1beta/models/{model}:countTokens        ({ contents: [{ parts: [{ text }] }] })
  * - Batch tài liệu: POST /v1beta/models/{model}:batchEmbedContents (taskType=RETRIEVAL_DOCUMENT)
  * - Truy vấn đơn:   POST /v1beta/models/{model}:embedContent       (taskType=RETRIEVAL_QUERY)
  * - Xác thực qua header `x-goog-api-key`, tham số `outputDimensionality` (MRL).
@@ -153,6 +212,10 @@ function normalizeModelId(raw: string): { shortName: string; resourceName: strin
 export class GeminiEmbedder implements Embedder {
   public readonly model: string;
   public readonly dim: number;
+  public readonly maxTokens: number;
+  /** False nếu API trả về 404/không hỗ trợ `:countTokens` cho model hiện tại (đã fallback ước lượng + biên an toàn). */
+  public countTokensSupported = true;
+  public countTokensFallbackReason: string | null = null;
 
   private readonly apiKey: string;
   private readonly modelResource: string;
@@ -175,11 +238,16 @@ export class GeminiEmbedder implements Embedder {
     if (!Number.isInteger(dim) || dim <= 0) {
       throw new Error(`dim không hợp lệ: ${dim}`);
     }
+    const maxTokens = opts.maxTokens ?? LEGAL_EMBED_MAX_TOKENS;
+    if (!Number.isInteger(maxTokens) || maxTokens <= 0) {
+      throw new Error(`maxTokens không hợp lệ: ${maxTokens}`);
+    }
 
     this.apiKey = apiKey;
     this.model = shortName;
     this.modelResource = resourceName;
     this.dim = dim;
+    this.maxTokens = maxTokens;
     this.batchSize = Math.max(1, Math.min(GEMINI_MAX_BATCH_SIZE, opts.batchSize ?? 50));
     const rpm = opts.rpm ?? 60;
     this.minIntervalMs = rpm > 0 ? Math.ceil(60_000 / rpm) : 0;
@@ -190,22 +258,27 @@ export class GeminiEmbedder implements Embedder {
     this.sleepImpl = opts.sleepImpl ?? defaultSleep;
   }
 
-  private async throttle(): Promise<void> {
-    if (this.minIntervalMs <= 0 || this.lastRequestAt === 0) {
+  private async throttle(overrideMinIntervalMs?: number): Promise<void> {
+    const interval = overrideMinIntervalMs ?? this.minIntervalMs;
+    if (interval <= 0 || this.lastRequestAt === 0) {
       this.lastRequestAt = Date.now();
       return;
     }
     const elapsed = Date.now() - this.lastRequestAt;
-    if (elapsed < this.minIntervalMs) {
-      await this.sleepImpl(this.minIntervalMs - elapsed);
+    if (elapsed < interval) {
+      await this.sleepImpl(interval - elapsed);
     }
     this.lastRequestAt = Date.now();
   }
 
-  private async postJson<T>(url: string, body: unknown): Promise<T> {
+  private async postJson<T>(
+    url: string,
+    body: unknown,
+    opts: { throttleIntervalMs?: number } = {}
+  ): Promise<T> {
     let lastError: unknown;
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
-      await this.throttle();
+      await this.throttle(opts.throttleIntervalMs);
       try {
         const res = await this.fetchImpl(url, {
           method: 'POST',
@@ -224,17 +297,22 @@ export class GeminiEmbedder implements Embedder {
         if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < this.maxRetries) {
           const retryAfterHeader = res.headers?.get?.('retry-after');
           const retryAfterSec = retryAfterHeader ? Number.parseFloat(retryAfterHeader) : Number.NaN;
-          const backoffMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0
-            ? Math.ceil(retryAfterSec * 1000)
-            : this.baseDelayMs * Math.pow(2, attempt);
+          const backoffMs =
+            Number.isFinite(retryAfterSec) && retryAfterSec > 0
+              ? Math.ceil(retryAfterSec * 1000)
+              : this.baseDelayMs * Math.pow(2, attempt);
           await this.sleepImpl(backoffMs);
           continue;
         }
-        throw new Error(`Gemini Embeddings API lỗi HTTP ${res.status}: ${errText.slice(0, 400)}`);
+        const httpErr = new Error(
+          `Gemini API lỗi HTTP ${res.status}: ${errText.slice(0, 400)}`
+        ) as Error & { httpStatus?: number; responseBody?: string };
+        httpErr.httpStatus = res.status;
+        httpErr.responseBody = errText;
+        throw httpErr;
       } catch (err) {
         lastError = err;
-        // Không retry lại lỗi HTTP non-retryable do chính nhánh trên ném ra
-        if (err instanceof Error && err.message.startsWith('Gemini Embeddings API lỗi HTTP ')) {
+        if (err instanceof Error && 'httpStatus' in err) {
           throw err;
         }
         if (attempt < this.maxRetries) {
@@ -244,7 +322,58 @@ export class GeminiEmbedder implements Embedder {
         throw err;
       }
     }
-    throw lastError instanceof Error ? lastError : new Error('Gemini Embeddings API thất bại sau nhiều lần thử');
+    throw lastError instanceof Error ? lastError : new Error('Gemini API thất bại sau nhiều lần thử');
+  }
+
+  /**
+   * Đếm số token thật bằng endpoint chính thức `POST /v1beta/models/{model}:countTokens`.
+   * Nếu model/endpoint trả 404 hoặc không hỗ trợ countTokens: đánh dấu `countTokensSupported = false`
+   * và rơi về ước lượng + 15% biên an toàn.
+   */
+  async countTokens(texts: string[]): Promise<number[]> {
+    if (texts.length === 0) return [];
+    if (!this.countTokensSupported) {
+      return texts.map((t) => estimateTokensWithSafetyMargin(t));
+    }
+
+    const url = `${this.baseUrl}/v1beta/${this.modelResource}:countTokens`;
+    const counts: number[] = [];
+    // countTokens miễn phí và có hạn mức RPM cao hơn embed; vẫn giữ nhịp nhẹ (tối đa ~20 req/s) để tránh spike
+    const countInterval = Math.min(this.minIntervalMs, 50);
+
+    for (let i = 0; i < texts.length; i++) {
+      const text = texts[i];
+      try {
+        const data = await this.postJson<GeminiCountTokensResponse>(
+          url,
+          { contents: [{ parts: [{ text }] }] },
+          { throttleIntervalMs: countInterval }
+        );
+        if (typeof data.totalTokens !== 'number' || !Number.isFinite(data.totalTokens)) {
+          throw new Error(`Gemini countTokens trả dữ liệu không hợp lệ tại chỉ số ${i}`);
+        }
+        counts.push(data.totalTokens);
+      } catch (err) {
+        const httpErr = err as Error & { httpStatus?: number; responseBody?: string };
+        const bodyLower = (httpErr.responseBody ?? httpErr.message ?? '').toLowerCase();
+        const isUnsupported =
+          httpErr.httpStatus === 404 ||
+          bodyLower.includes('not supported for counttokens') ||
+          bodyLower.includes('does not support counttokens');
+        if (isUnsupported) {
+          this.countTokensSupported = false;
+          this.countTokensFallbackReason =
+            `Model "${this.model}" không hỗ trợ endpoint :countTokens (HTTP ${httpErr.httpStatus ?? 'N/A'}); ` +
+            'chuyển sang ước lượng chars/3.5 kèm biên an toàn +15%.';
+          for (let j = i; j < texts.length; j++) {
+            counts.push(estimateTokensWithSafetyMargin(texts[j]));
+          }
+          return counts;
+        }
+        throw err;
+      }
+    }
+    return counts;
   }
 
   private finalizeVector(values: number[] | undefined, idxLabel: string): number[] {
@@ -257,8 +386,25 @@ export class GeminiEmbedder implements Embedder {
     return this.dim < 3072 ? l2Normalize(values) : values.slice();
   }
 
-  async embedDocuments(texts: string[]): Promise<number[][]> {
+  async embedDocuments(
+    texts: string[],
+    chunkKeys?: string[],
+    knownTokenCounts?: number[]
+  ): Promise<number[][]> {
     if (texts.length === 0) return [];
+
+    // Kiểm tra bắt buộc độ dài token TRƯỚC khi gọi batchEmbedContents (không cắt ngầm, không bỏ qua)
+    const tokenCounts =
+      knownTokenCounts && knownTokenCounts.length === texts.length
+        ? knownTokenCounts
+        : await this.countTokens(texts);
+    for (let i = 0; i < tokenCounts.length; i++) {
+      if (tokenCounts[i] > this.maxTokens) {
+        const key = chunkKeys?.[i] ?? `chunk[${i}]`;
+        throw new ChunkTokenLimitError(key, tokenCounts[i], this.maxTokens);
+      }
+    }
+
     const results: number[][] = [];
     const url = `${this.baseUrl}/v1beta/${this.modelResource}:batchEmbedContents`;
 
@@ -310,12 +456,14 @@ export function createGeminiEmbedderFromEnv(
     throw new Error('Thiếu biến môi trường LEGAL_EMBED_MODEL (vd gemini-embedding-001, xem .env.example).');
   }
   const dim = parseLegalEmbedDim(env.LEGAL_EMBED_DIM);
+  const maxTokens = parseLegalEmbedMaxTokens(env.LEGAL_EMBED_MAX_TOKENS);
   const batchSizeRaw = env.LEGAL_EMBED_BATCH_SIZE ? Number.parseInt(env.LEGAL_EMBED_BATCH_SIZE, 10) : 50;
   const rpmRaw = env.LEGAL_EMBED_RPM ? Number.parseInt(env.LEGAL_EMBED_RPM, 10) : 60;
   return new GeminiEmbedder({
     apiKey,
     model,
     dim,
+    maxTokens,
     batchSize: Number.isFinite(batchSizeRaw) && batchSizeRaw > 0 ? batchSizeRaw : 50,
     rpm: Number.isFinite(rpmRaw) && rpmRaw > 0 ? rpmRaw : 60,
   });
@@ -323,17 +471,27 @@ export function createGeminiEmbedderFromEnv(
 
 /**
  * Embedder giả tất định (deterministic) dùng cho unit test hoặc chạy thử cục bộ khi không có GEMINI_API_KEY.
- * Sinh vector đơn vị chiều `dim` từ SHA-256 của chuỗi đầu vào.
+ * Sinh vector đơn vị chiều `dim` từ SHA-256 của chuỗi đầu vào và hỗ trợ countTokens + kiểm tra maxTokens.
  */
 export class DeterministicFakeEmbedder implements Embedder {
   public readonly model: string;
   public readonly dim: number;
+  public readonly maxTokens: number;
   public documentCalls = 0;
   public queryCalls = 0;
+  public countTokensCalls = 0;
+  private readonly charsPerToken: number;
 
-  constructor(dim: number = LEGAL_EMBED_DIM, model = 'fake-deterministic-v1') {
+  constructor(
+    dim: number = LEGAL_EMBED_DIM,
+    model = 'fake-deterministic-v1',
+    maxTokens: number = LEGAL_EMBED_MAX_TOKENS,
+    charsPerToken = 3.5
+  ) {
     this.dim = dim;
     this.model = model;
+    this.maxTokens = maxTokens;
+    this.charsPerToken = charsPerToken;
   }
 
   private hashVector(prefix: string, text: string): number[] {
@@ -354,7 +512,26 @@ export class DeterministicFakeEmbedder implements Embedder {
     return l2Normalize(raw);
   }
 
-  async embedDocuments(texts: string[]): Promise<number[][]> {
+  async countTokens(texts: string[]): Promise<number[]> {
+    this.countTokensCalls += 1;
+    return texts.map((t) => (t ? Math.ceil(t.length / this.charsPerToken) : 0));
+  }
+
+  async embedDocuments(
+    texts: string[],
+    chunkKeys?: string[],
+    knownTokenCounts?: number[]
+  ): Promise<number[][]> {
+    const tokenCounts =
+      knownTokenCounts && knownTokenCounts.length === texts.length
+        ? knownTokenCounts
+        : await this.countTokens(texts);
+    for (let i = 0; i < tokenCounts.length; i++) {
+      if (tokenCounts[i] > this.maxTokens) {
+        const key = chunkKeys?.[i] ?? `chunk[${i}]`;
+        throw new ChunkTokenLimitError(key, tokenCounts[i], this.maxTokens);
+      }
+    }
     this.documentCalls += 1;
     return texts.map((t) => this.hashVector('doc', t));
   }

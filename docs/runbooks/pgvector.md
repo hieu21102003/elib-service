@@ -1,5 +1,7 @@
 # Runbook: Chuyển PostgreSQL sang `pgvector/pgvector:pg16` trên server thật (`tecco1`)
 
+> **CHẶN TRIỂN KHAI BẮT BUỘC:** **KHÔNG merge branch `feat/legal-rag-core` vào `main` và KHÔNG deploy cho tới khi đã làm xong runbook này trên server `tecco1`.**
+>
 > **Phạm vi:** Nâng cấp image container PostgreSQL của `elib-service` từ `postgres:16-alpine` sang `pgvector/pgvector:pg16` (giữ nguyên PostgreSQL major version **16**) để bật extension `pgvector` cho Legal RAG (`migrations/009_legal_rag.sql`).
 >
 > **Đường dẫn dữ liệu thật:** `/srv/elib/pgdata`
