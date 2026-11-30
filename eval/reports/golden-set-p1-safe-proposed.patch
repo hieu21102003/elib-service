@@ -1,0 +1,46 @@
+diff --git a/eval/legal-questions-v2.yaml b/eval/legal-questions-v2.yaml
+index 6378278..2c78206 100644
+--- a/eval/legal-questions-v2.yaml
++++ b/eval/legal-questions-v2.yaml
+@@ -474,9 +474,9 @@ questions:
+     expect: reference_not_found
+     expected_citations:
+       primary: []
+-    source_chunks: ["95-2025-QH15#d56#k3"]
++    source_chunks: ["95-2025-QH15#d56#k1", "95-2025-QH15#d56#k2", "95-2025-QH15#d56#k3", "95-2025-QH15#d56#k4", "95-2025-QH15#d56#k5"]
+     verified: false
+-    notes: "Điều 56 Luật Đường sắt không có Khoản 9 -> gate a, KHÔNG gọi LLM."
++    notes: "Điều 56 Luật Đường sắt 95/2025/QH15 chỉ có 05 khoản (Khoản 1 đến Khoản 5; trong đó Khoản 1 đã bị bãi bỏ bởi khoản 4 Điều 93 Luật Xây dựng 135/2025/QH15), không có Khoản 9 -> gate a (reference_not_found), KHÔNG gọi LLM."
+ 
+   - id: F03
+     group: F_ref_missing_or_ambiguous
+@@ -520,13 +520,9 @@ questions:
+       primary:
+         - so_hieu: "217/2026/NĐ-CP"
+           dieu: "75"
+-      acceptable:
+-        - so_hieu: "67/2026/NĐ-CP"
+-          dieu: "33"
+-          khoan: "2"
+     source_chunks: ["67-2026-ND-CP#d33#k2", "217-2026-ND-CP#d75"]
+     verified: false
+-    notes: "Khoản 2 Điều 33 NĐ 67/2026 đã bị bãi bỏ bởi điểm a khoản 3 Điều 75 NĐ 217/2026 (hiệu lực \"từ ngày 01 tháng 7 năm 2026\")."
++    notes: "Khoản 2 Điều 33 NĐ 67/2026 (hiệu lực từ 04/03/2026 theo Đ34 K1) đã bị bãi bỏ bởi điểm a khoản 3 Điều 75 NĐ 217/2026 (khoản 1 Điều 75: \"có hiệu lực thi hành kể từ ngày 01 tháng 7 năm 2026\"). Không chấp nhận trích riêng bản gốc đã bãi bỏ."
+ 
+   - id: G03
+     group: G_amendment_repeal
+@@ -577,12 +573,9 @@ questions:
+       primary:
+         - so_hieu: "217/2026/NĐ-CP"
+           dieu: "50"
+-      acceptable:
+-        - so_hieu: "217/2026/NĐ-CP"
+-          dieu: "52"
+-    source_chunks: ["217-2026-ND-CP#d50", "217-2026-ND-CP#d52"]
++    source_chunks: ["217-2026-ND-CP#d50"]
+     verified: false
+-    notes: "Viết tắt (dk, GPXD, ND 217/2026) -> truy xuất Điều 50 (và/hoặc Điều 52) Nghị định 217/2026/NĐ-CP."
++    notes: "Viết tắt (dk, GPXD moi, ND 217/2026) -> chỉ truy xuất Điều 50 Nghị định 217/2026/NĐ-CP (Điều kiện cấp giấy phép xây dựng mới; không chấp nhận Điều 52 vì đó là giấy phép xây dựng có thời hạn). Lưu ý Điều 50 dẫn chiếu khoản 1 Điều 44 Luật Xây dựng 135/2025/QH15."
+ 
+   - id: H03
+     group: H_noisy_queries

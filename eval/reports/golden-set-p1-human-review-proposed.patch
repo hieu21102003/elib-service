@@ -1,0 +1,117 @@
+diff --git a/eval/legal-questions-v2.yaml b/eval/legal-questions-v2.yaml
+index 6378278..a8955be 100644
+--- a/eval/legal-questions-v2.yaml
++++ b/eval/legal-questions-v2.yaml
+@@ -258,14 +258,18 @@ questions:
+     expect: answered
+     expected_citations:
+       primary:
++        - so_hieu: "135/2025/QH15"
++          dieu: "44"
++      acceptable:
+         - so_hieu: "217/2026/NĐ-CP"
+           dieu: "50"
+-      acceptable:
++        - so_hieu: "217/2026/NĐ-CP"
++          dieu: "51"
+         - so_hieu: "217/2026/NĐ-CP"
+           dieu: "52"
+-    source_chunks: ["217-2026-ND-CP#d50", "217-2026-ND-CP#d52"]
++    source_chunks: ["135-2025-QH15#d43#k1", "135-2025-QH15#d44", "217-2026-ND-CP#d50", "217-2026-ND-CP#d51", "217-2026-ND-CP#d52"]
+     verified: false
+-    notes: "Phải kèm cảnh báo văn bản gốc chưa nạp (135/2025/QH15) và phụ lục chưa nạp (217/2026/NĐ-CP). Điều 50: cấp phép mới; Điều 52: cấp phép có thời hạn."
++    notes: "Luật Xây dựng 135/2025/QH15 ĐÃ ĐƯỢC NẠP (không còn cảnh báo van_ban_goc_chua_nap:135/2025/QH15); vẫn giữ cảnh báo phụ lục chưa nạp nếu trích 217/2026/NĐ-CP. Điều 44 Luật 135/2025 quy định điều kiện chung (các loại GPXD tại K1 Đ43); NĐ 217/2026 quy định chi tiết tại Đ50 (mới), Đ51 (sửa chữa, cải tạo, di dời), Đ52 (có thời hạn)."
+ 
+   # ==================== NHÓM C: Liên văn bản (6 câu) ====================
+   - id: C01
+@@ -274,17 +278,19 @@ questions:
+     expect: answered
+     expected_citations:
+       primary:
+-        - so_hieu: "95/2025/QH15"
+-          dieu: "18"
+-      acceptable:
+         - so_hieu: "67/2026/NĐ-CP"
+           dieu: "32"
+           khoan: "1"
++      acceptable:
+         - so_hieu: "123/2025/NĐ-CP"
+           dieu: "57"
+-    source_chunks: ["95-2025-QH15#d18", "123-2025-ND-CP#d4#k1", "67-2026-ND-CP#d32#k1", "123-2025-ND-CP#d57"]
++        - so_hieu: "123/2025/NĐ-CP"
++          dieu: "60"
++        - so_hieu: "95/2025/QH15"
++          dieu: "23"
++    source_chunks: ["123-2025-ND-CP#d4#k1", "67-2026-ND-CP#d32#k1", "123-2025-ND-CP#d57", "123-2025-ND-CP#d60", "95-2025-QH15#d23"]
+     verified: false
+-    notes: "Liên văn bản 95/2025 + 123/2025 (đã được 67/2026 Đ32 K1 sửa Đ4 K1). Nếu LLM trích Đ4 K1 123/2025 mà không trích Đ32 K1 67/2026 -> mục 1 phải loại citation gốc."
++    notes: "Cần người duyệt quyết định có thu hẹp câu hỏi hay không. 95/2025 Đ18 là quản lý nhà nước về hoạt động đường sắt (lệch chủ đề quản lý dự án); quy định trực tiếp về quản lý/thực hiện dự án đường sắt nằm tại 123/2025 Đ4 K1 (đã sửa bởi 67/2026 Đ32 K1), 123/2025 Đ57/Đ60 và Chương III Luật 95/2025 (vd Đ20, Đ23, Đ27, Đ30). Nếu LLM trích 123/2025 Đ4 K1 mà không trích 67/2026 Đ32 K1 -> mục 1 phải loại citation gốc."
+ 
+   - id: C02
+     group: C_cross_document
+@@ -295,15 +301,20 @@ questions:
+         - so_hieu: "206/2026/NĐ-CP"
+           dieu: "36"
+       acceptable:
+-        - so_hieu: "95/2025/QH15"
+-          dieu: "59"
++        - so_hieu: "135/2025/QH15"
++          dieu: "95"
++        - so_hieu: "16/2026/NĐ-CP"
++          dieu: "66"
+         - so_hieu: "67/2026/NĐ-CP"
+           dieu: "33"
++          khoan: "1"
+         - so_hieu: "217/2026/NĐ-CP"
+           dieu: "75"
+-    source_chunks: ["67-2026-ND-CP#d33#k1", "67-2026-ND-CP#d33#k2", "206-2026-ND-CP#d36", "95-2025-QH15#d59", "217-2026-ND-CP#d75", "217-2026-ND-CP#d76#k14"]
++        - so_hieu: "217/2026/NĐ-CP"
++          dieu: "76"
++    source_chunks: ["135-2025-QH15#d95", "16-2026-ND-CP#d66", "67-2026-ND-CP#d33#k1", "67-2026-ND-CP#d33#k2", "206-2026-ND-CP#d36", "217-2026-ND-CP#d75", "217-2026-ND-CP#d76#k1", "217-2026-ND-CP#d76#k14"]
+     verified: false
+-    notes: "Liệt kê theo từng văn bản; phải nêu rõ khoản 2 Điều 33 NĐ 67/2026 đã bị bãi bỏ bởi Đ75 NĐ 217/2026; mốc 206/2026 Đ36: \"trước ngày 01 tháng 7 năm 2026\"."
++    notes: "CẢNH BÁO OCR: 95-2025-QH15#d59 (Khoản 2-3) bị lỗi OCR nặng trong DB, KHÔNG dùng làm căn cứ pháp lý cho tới khi đối chiếu PDF gốc và re-ingest. Kho sạch gồm 135/2025 Đ95, 16/2026 Đ66, 206/2026 Đ36 (mốc \"trước ngày 01 tháng 7 năm 2026\"), 217/2026 Đ76 (23 khoản), 67/2026 Đ33 K1 (còn hiệu lực); Đ33 K2 NĐ 67/2026 đã bị bãi bỏ bởi Đ75 NĐ 217/2026. Khuyến nghị người duyệt thu hẹp câu hỏi."
+ 
+   - id: C03
+     group: C_cross_document
+@@ -322,18 +333,17 @@ questions:
+ 
+   - id: C04
+     group: C_cross_document
+-    question: "Nội dung Báo cáo giữa kỳ và thuyết minh Báo cáo nghiên cứu khả thi của dự án đường sắt lập thiết kế FEED gồm những gì?"
++    question: "Nội dung Báo cáo giữa kỳ theo Nghị định 123/2025/NĐ-CP và thuyết minh Báo cáo nghiên cứu khả thi của dự án đường sắt lập thiết kế FEED theo Nghị định 67/2026/NĐ-CP gồm những gì?"
+     expect: answered
+     expected_citations:
+       primary:
+         - so_hieu: "123/2025/NĐ-CP"
+           dieu: "12"
+-      acceptable:
+         - so_hieu: "67/2026/NĐ-CP"
+           dieu: "10"
+-    source_chunks: ["123-2025-ND-CP#d12", "67-2026-ND-CP#d10"]
++    source_chunks: ["123-2025-ND-CP#d12", "67-2026-ND-CP#d10", "67-2026-ND-CP#d11"]
+     verified: false
+-    notes: "123/2025 Đ12: nội dung Báo cáo giữa kỳ; 67/2026 Đ10: thuyết minh Báo cáo nghiên cứu khả thi đối với dự án lập thiết kế FEED."
++    notes: "123/2025 Đ12: nội dung Báo cáo giữa kỳ (dự án đường sắt cơ chế đặc thù); 67/2026 Đ10: thuyết minh BCNCTK dự án lập thiết kế FEED (lưu ý 67/2026 cũng có Đ11 riêng về Báo cáo giữa kỳ của BCNCTK và 123/2025 có Đ11 đã sửa K2 bởi 67/2026 Đ32 K3 — nên nêu rõ số hiệu nghị định trong câu hỏi hoặc áp dụng acceptable_sets ở v2.1)."
+ 
+   - id: C05
+     group: C_cross_document
+@@ -341,14 +351,13 @@ questions:
+     expect: answered
+     expected_citations:
+       primary:
+-        - so_hieu: "217/2026/NĐ-CP"
+-          dieu: "5"
+-      acceptable:
++        - so_hieu: "135/2025/QH15"
++          dieu: "17"
+         - so_hieu: "217/2026/NĐ-CP"
+           dieu: "56"
+-    source_chunks: ["217-2026-ND-CP#d5", "217-2026-ND-CP#d56"]
++    source_chunks: ["135-2025-QH15#d17", "217-2026-ND-CP#d5", "217-2026-ND-CP#d56"]
+     verified: false
+-    notes: "Đ5: phân loại theo Điều 17 Luật Xây dựng năm 2025 và Phụ lục III; Đ56: \"Hồ sơ cấp phép xây dựng thực hiện theo quy định cấp giấy phép trực tuyến toàn trình tại Cổng Dịch vụ công quốc gia\"."
++    notes: "Liên văn bản 135/2025 Đ17 (phân loại theo hình thức đầu tư; quy mô, mức độ quan trọng; mục đích, công năng phục vụ) + 217/2026 Đ5 (dẫn chiếu Đ17 Luật XD 2025 và Phụ lục III — LƯU Ý Phụ lục III của 217/2026 CHƯA NẠP trong kho) + 217/2026 Đ56 K1: \"Hồ sơ cấp phép xây dựng thực hiện theo quy định cấp giấy phép trực tuyến toàn trình tại Cổng Dịch vụ công quốc gia; trường hợp do sự cố khách quan, đột xuất không thể thực hiện trên môi trường điện tử, cơ quan có thẩm quyền cấp giấy phép xây dựng được thực hiện theo hình thức trực tiếp tại Bộ phận Một cửa hoặc thông qua dịch vụ bưu chính công ích.\""
+ 
+   - id: C06
+     group: C_cross_document

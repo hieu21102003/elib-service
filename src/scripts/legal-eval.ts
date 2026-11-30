@@ -274,22 +274,44 @@ export interface EvalCaseOutcome {
   latencyMs: number;
 }
 
-function matchesCitationList(
-  expectedList: EvalExpectedCitation[],
+/** Kiểm tra một mục citation kỳ vọng có khớp ít nhất một citation thực tế hay không. */
+export function matchesSingleCitation(
+  exp: EvalExpectedCitation,
   actualCitations: LegalChatResult['citations']
 ): boolean {
-  if (expectedList.length === 0) return false;
-  return expectedList.every((exp) =>
-    actualCitations.some((c) => {
-      if (exp.so_hieu && c.so_hieu.normalize('NFC').toLowerCase() !== exp.so_hieu.normalize('NFC').toLowerCase()) {
-        return false;
-      }
-      if (c.dieu.toLowerCase() !== exp.dieu.toLowerCase()) return false;
-      if (exp.khoan && (c.khoan ?? '').toLowerCase() !== exp.khoan.toLowerCase()) return false;
-      if (exp.diem && (c.diem ?? '').toLowerCase() !== exp.diem.toLowerCase()) return false;
-      return true;
-    })
-  );
+  return actualCitations.some((c) => {
+    if (exp.so_hieu && c.so_hieu.normalize('NFC').toLowerCase() !== exp.so_hieu.normalize('NFC').toLowerCase()) {
+      return false;
+    }
+    if (c.dieu.toLowerCase() !== exp.dieu.toLowerCase()) return false;
+    if (exp.khoan && (c.khoan ?? '').toLowerCase() !== exp.khoan.toLowerCase()) return false;
+    if (exp.diem && (c.diem ?? '').toLowerCase() !== exp.diem.toLowerCase()) return false;
+    return true;
+  });
+}
+
+/**
+ * Ngữ nghĩa AND cho một tập citation bắt buộc (`primary` hoặc mảng phẳng v1):
+ * trả `false` nếu danh sách rỗng; ngược lại mọi citation trong `requiredList` đều phải khớp.
+ */
+export function matchesAllCitations(
+  requiredList: EvalExpectedCitation[],
+  actualCitations: LegalChatResult['citations']
+): boolean {
+  if (requiredList.length === 0) return false;
+  return requiredList.every((exp) => matchesSingleCitation(exp, actualCitations));
+}
+
+/**
+ * Ngữ nghĩa OR cho các phương án citation thay thế (`acceptable`):
+ * trả `false` nếu danh sách rỗng; ngược lại chỉ cần ít nhất một citation trong `alternativeList` khớp.
+ */
+export function matchesAnyCitation(
+  alternativeList: EvalExpectedCitation[],
+  actualCitations: LegalChatResult['citations']
+): boolean {
+  if (alternativeList.length === 0) return false;
+  return alternativeList.some((exp) => matchesSingleCitation(exp, actualCitations));
 }
 
 export function evaluateCase(item: EvalQuestionItem, res: LegalChatResult): EvalCaseOutcome {
@@ -313,7 +335,7 @@ export function evaluateCase(item: EvalQuestionItem, res: LegalChatResult): Eval
   } else if (item.expect === 'answered' && item.expected_citations) {
     if (Array.isArray(item.expected_citations)) {
       if (item.expected_citations.length > 0) {
-        if (matchesCitationList(item.expected_citations, res.citations)) {
+        if (matchesAllCitations(item.expected_citations, res.citations)) {
           citationMatchTier = 'primary';
         } else {
           passed = false;
@@ -324,9 +346,18 @@ export function evaluateCase(item: EvalQuestionItem, res: LegalChatResult): Eval
     } else {
       const { primary, acceptable = [] } = item.expected_citations;
       if (primary.length > 0) {
-        if (matchesCitationList(primary, res.citations)) {
+        if (matchesAllCitations(primary, res.citations)) {
           citationMatchTier = 'primary';
-        } else if (acceptable.length > 0 && matchesCitationList(acceptable, res.citations)) {
+        } else if (acceptable.length > 0 && matchesAnyCitation(acceptable, res.citations)) {
+          citationMatchTier = 'acceptable';
+          reason = 'matched acceptable_citation';
+        } else {
+          passed = false;
+          citationMatchTier = 'none';
+          reason = `missing primary/acceptable citation (${JSON.stringify(item.expected_citations)})`;
+        }
+      } else if (acceptable.length > 0) {
+        if (matchesAnyCitation(acceptable, res.citations)) {
           citationMatchTier = 'acceptable';
           reason = 'matched acceptable_citation';
         } else {
