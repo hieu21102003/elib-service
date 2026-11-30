@@ -105,8 +105,9 @@ export function detectAmendmentAction(text: string): AmendmentAction | null {
 }
 
 /**
- * Loại bỏ các đoạn trong ngoặc đơn (ghi chú lịch sử sửa đổi) và cụm từ trong ngoặc kép
- * (cụm từ bị thay thế/bãi bỏ) để không nhận nhầm số Điều/Khoản bên trong.
+ * Loại bỏ các đoạn trong ngoặc đơn (ghi chú lịch sử sửa đổi), cụm dẫn lịch sử
+ * "đã được sửa đổi, bổ sung ... theo/bởi ..." và cụm từ trong ngoặc kép
+ * (cụm từ bị thay thế/bãi bỏ) để không nhận nhầm số Điều/Khoản/số hiệu bên trong.
  */
 function stripNoiseForTargetParse(text: string): string {
   return text
@@ -114,6 +115,10 @@ function stripNoiseForTargetParse(text: string): string {
     .replace(/“[^”]*”/g, ' ')
     .replace(/"[^"]*"/g, ' ')
     .replace(/\([^)]*\)/g, ' ')
+    .replace(
+      /(?:đã\s+)?được\s+sửa\s+đổi,\s*bổ\s+sung(?:\s+một\s+số\s+(?:điều|điều,\s*khoản))?\s+(?:theo|bởi)\s+[^.;:()]+/giu,
+      ' '
+    )
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -350,7 +355,8 @@ export function parseAmendmentsFromChunks(
       const isDiemLine = /^[a-zđ]\)(?:\[\d+\])?\s+/i.test(trimmed);
 
       const lineAction = detectAmendmentAction(trimmed);
-      const lineSoHieus = extractAllSoHieu(trimmed);
+      const cleanedNoParen = stripNoiseForTargetParse(trimmed);
+      const lineSoHieus = extractAllSoHieu(cleanedNoParen);
       const lineIngestedTargets = lineSoHieus
         .map((sh) => ingestedMap.get(normalizeSoHieuKey(sh))?.so_hieu ?? null)
         .filter((sh): sh is string => Boolean(sh) && sh !== ch.so_hieu);
@@ -396,8 +402,7 @@ export function parseAmendmentsFromChunks(
 
       // Xác định văn bản đích cho dòng này:
       // - Nếu dòng nêu rõ số hiệu văn bản (không nằm trong ngoặc đơn ghi chú lịch sử): dùng số hiệu đó (nếu chưa nạp thì BỎ QUA!)
-      const cleanedNoParen = stripNoiseForTargetParse(trimmed);
-      const explicitLineShs = extractAllSoHieu(cleanedNoParen);
+      const explicitLineShs = lineSoHieus;
       let resolvedTargetSoHieu: string | null = null;
       if (explicitLineShs.length > 0) {
         const matched = explicitLineShs

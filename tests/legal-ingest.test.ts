@@ -612,6 +612,101 @@ describe('L2.2 GeminiEmbedder & kiểm tra dim cột vector', () => {
     };
     await expect(assertEmbeddingColumnDimMatches(mismatchDb, 768)).rejects.toThrow(/Lệch số chiều vector/);
   });
+
+  it('tái sử dụng cache đĩa theo hash nội dung khi batch sau gặp HTTP 429 và chạy lại', async () => {
+    const cacheDir = await mkdtemp(path.join(os.tmpdir(), 'elib-legal-embed-cache-'));
+    tempDirs.push(cacheDir);
+
+    const batchRequestsFirstRun: string[][] = [];
+    let failSecondBatch = true;
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (url.endsWith(':countTokens')) {
+        return new Response(JSON.stringify({ totalTokens: 10 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith(':batchEmbedContents')) {
+        const reqs = body.requests as Array<{ content: { parts: Array<{ text: string }> } }>;
+        const batchTexts = reqs.map((r) => r.content.parts[0].text);
+        batchRequestsFirstRun.push(batchTexts);
+        if (failSecondBatch && batchRequestsFirstRun.length === 2) {
+          return new Response(JSON.stringify({ error: { code: 429, message: 'quota' } }), {
+            status: 429,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            embeddings: batchTexts.map((t) =>
+              t === 'docA' ? { values: [3, 4, 0, 0] } : t === 'docB' ? { values: [0, 3, 4, 0] } : { values: [0, 0, 3, 4] }
+            ),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected endpoint: ${url}`);
+    };
+
+    const embedder1 = new GeminiEmbedder({
+      apiKey: 'dummy',
+      model: 'gemini-embedding-001',
+      dim: 4,
+      maxTokens: 2048,
+      batchSize: 2,
+      rpm: 6000,
+      maxRetries: 0,
+      cacheDir,
+      fetchImpl: fakeFetch,
+      sleepImpl: async () => undefined,
+    });
+
+    await expect(embedder1.embedDocuments(['docA', 'docB', 'docC'], ['k1', 'k2', 'k3'])).rejects.toThrow(/429/);
+    expect(batchRequestsFirstRun).toEqual([['docA', 'docB'], ['docC']]);
+
+    // Chạy lại với cache cũ: batch 1 phải hit cache, chỉ gọi batchEmbedContents đúng 1 lần cho ['docC']
+    failSecondBatch = false;
+    const batchRequestsSecondRun: string[][] = [];
+    const embedder2 = new GeminiEmbedder({
+      apiKey: 'dummy',
+      model: 'gemini-embedding-001',
+      dim: 4,
+      maxTokens: 2048,
+      batchSize: 2,
+      rpm: 6000,
+      maxRetries: 0,
+      cacheDir,
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        if (url.endsWith(':countTokens')) {
+          return new Response(JSON.stringify({ totalTokens: 10 }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        const reqs = body.requests as Array<{ content: { parts: Array<{ text: string }> } }>;
+        const batchTexts = reqs.map((r) => r.content.parts[0].text);
+        batchRequestsSecondRun.push(batchTexts);
+        return new Response(
+          JSON.stringify({
+            embeddings: batchTexts.map(() => ({ values: [0, 0, 3, 4] })),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      },
+      sleepImpl: async () => undefined,
+    });
+
+    const vecs = await embedder2.embedDocuments(['docA', 'docB', 'docC'], ['k1', 'k2', 'k3']);
+    expect(batchRequestsSecondRun).toEqual([['docC']]);
+    expect(embedder2.lastEmbedCacheStats).toEqual({ hits: 2, misses: 1, cacheDir });
+    expect(vecs[0]).toEqual(l2Normalize([3, 4, 0, 0]));
+    expect(vecs[1]).toEqual(l2Normalize([0, 3, 4, 0]));
+    expect(vecs[2]).toEqual(l2Normalize([0, 0, 3, 4]));
+  });
 });
 
 const REAL_DEV_95_PATH = path.resolve(

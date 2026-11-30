@@ -184,6 +184,77 @@ describe('L2.7 Mục 1b — Parser chỉ mục sửa đổi / bãi bỏ (legal_a
       { dieu: '25', khoan: '5', diem: null },
     ]);
   });
+
+  it('135/2025/QH15 Điều 93 & 94: chỉ trích đúng bãi bỏ khoản 1 Điều 56 của 95/2025/QH15, bỏ qua văn bản chưa nạp và không bắt nhầm Điều 94 khoản 3', () => {
+    const docsWith135: AmendmentDocInput[] = [
+      {
+        so_hieu: '95/2025/QH15',
+        sua_doi_van_ban: [],
+        ngay_ban_hanh: '2025-06-27',
+        ngay_hieu_luc: '2026-01-01',
+      },
+      {
+        so_hieu: '135/2025/QH15',
+        sua_doi_van_ban: ['50/2014/QH13', '58/2024/QH15', '55/2024/QH15', '61/2024/QH15', '95/2025/QH15'],
+        ngay_ban_hanh: '2025-12-10',
+        ngay_hieu_luc: '2026-07-01',
+      },
+    ];
+    const chunks135: AmendmentChunkInput[] = [
+      {
+        chunk_key: '135-2025-QH15#d93',
+        so_hieu: '135/2025/QH15',
+        dieu_so: '93',
+        dieu_ten: 'Sửa đổi, bổ sung, bãi bỏ một số điều, khoản, điểm của các luật có liên quan đến hoạt động xây dựng',
+        khoan_so: null,
+        level: 'dieu',
+        content: [
+          '### Điều 93. Sửa đổi, bổ sung, bãi bỏ một số điều, khoản, điểm của các luật có liên quan đến hoạt động xây dựng [135/2025/QH15]',
+          'Ngữ cảnh: Luật Xây dựng 135/2025/QH15 – Chương VIII – Điều 93',
+          '1. Sửa đổi, bổ sung, bãi bỏ một số điều, khoản của Luật Đầu tư công số 58/2024/QH15 đã được sửa đổi, bổ sung một số điều theo Luật số 90/2025/QH15 như sau:',
+          'a) Sửa đổi, bổ sung khoản 1 Điều 34 như sau:',
+          '> “1. Báo cáo nghiên cứu tiền khả thi...”',
+          'c) Bãi bỏ điểm d khoản 2 Điều 38.',
+          '2. Sửa đổi, bổ sung một số điểm của khoản 1 Điều 17 của Luật Phòng cháy, chữa cháy và cứu nạn, cứu hộ số 55/2024/QH15 đã được sửa đổi, bổ sung một số điều theo Luật số 118/2025/QH15 như sau:',
+          'b) Thay thế cụm từ “thiết kế xây dựng triển khai sau thiết kế cơ sở” bằng cụm từ “thiết kế xây dựng triển khai sau khi dự án được phê duyệt” tại điểm d và điểm đ.',
+          '3. Bãi bỏ khoản 1 Điều 79 của Luật Điện lực số 61/2024/QH15 đã được sửa đổi, bổ sung một số điều theo Luật số 116/2025/QH15.',
+          '4. Bãi bỏ khoản 1 Điều 56 của Luật Đường sắt số 95/2025/QH15 đã được sửa đổi, bổ sung một số điều theo Luật số 112/2025/QH15.',
+        ].join('\n'),
+      },
+      {
+        chunk_key: '135-2025-QH15#d94',
+        so_hieu: '135/2025/QH15',
+        dieu_so: '94',
+        dieu_ten: 'Hiệu lực thi hành',
+        khoan_so: null,
+        level: 'dieu',
+        content: [
+          '### Điều 94. Hiệu lực thi hành [135/2025/QH15]',
+          'Ngữ cảnh: Luật Xây dựng 135/2025/QH15 – Chương VIII – Điều 94',
+          '1. Luật này có hiệu lực thi hành từ ngày 01 tháng 7 năm 2026, trừ trường hợp quy định tại khoản 2 Điều này.',
+          '2. Khoản 2, khoản 3 Điều 43, Điều 71 và các khoản 3, 4, 5 Điều 95 của Luật này có hiệu lực thi hành từ ngày 01 tháng 01 năm 2026.',
+          '3. Luật Xây dựng số 50/2014/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số 03/2016/QH14, Luật số 35/2018/QH14, Luật số 40/2019/QH14, Luật số 62/2020/QH14, Luật số 45/2024/QH15, Luật số 47/2024/QH15, Luật số 55/2024/QH15, Luật số 61/2024/QH15, Luật số 84/2025/QH15, Luật số 93/2025/QH15 và Luật số 95/2025/QH15 (sau đây gọi là Luật Xây dựng số 50/2014/QH13) hết hiệu lực kể từ ngày Luật này có hiệu lực thi hành.',
+        ].join('\n'),
+      },
+    ];
+
+    const res = parseAmendmentsFromChunks(docsWith135, chunks135);
+    expect(res.parsedCount).toBe(1);
+    expect(res.docLevelCount).toBe(0);
+    expect(res.amendments).toEqual([
+      expect.objectContaining({
+        source_chunk_key: '135-2025-QH15#d93',
+        source_so_hieu: '135/2025/QH15',
+        target_so_hieu: '95/2025/QH15',
+        target_dieu: '56',
+        target_khoan: '1',
+        target_diem: null,
+        action: 'bai_bo',
+        confidence: 'parsed',
+        effective_date: '2026-07-01',
+      }),
+    ]);
+  });
 });
 
 // --- Mock DB hỗ trợ legal_documents, legal_chunks, và legal_amendments ---

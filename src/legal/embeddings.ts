@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 
 /**
  * Hằng số số chiều vector mặc định cho bảng legal_chunks.embedding (vector(768)).
@@ -161,6 +163,7 @@ export interface GeminiEmbedderOptions {
   maxRetries?: number;
   baseDelayMs?: number;
   baseUrl?: string;
+  cacheDir?: string | null;
   fetchImpl?: typeof fetch;
   sleepImpl?: (ms: number) => Promise<void>;
 }
@@ -217,6 +220,12 @@ export class GeminiEmbedder implements Embedder {
   /** False nếu API trả về 404/không hỗ trợ `:countTokens` cho model hiện tại (đã fallback ước lượng + biên an toàn). */
   public countTokensSupported = true;
   public countTokensFallbackReason: string | null = null;
+  /** Thống kê lần gọi embedDocuments gần nhất (hits/misses cache đĩa tạm theo hash nội dung). */
+  public lastEmbedCacheStats: { hits: number; misses: number; cacheDir: string | null } = {
+    hits: 0,
+    misses: 0,
+    cacheDir: null,
+  };
 
   private readonly apiKey: string;
   private readonly modelResource: string;
@@ -225,6 +234,7 @@ export class GeminiEmbedder implements Embedder {
   private readonly maxRetries: number;
   private readonly baseDelayMs: number;
   private readonly baseUrl: string;
+  private readonly cacheDir: string | null;
   private readonly fetchImpl: typeof fetch;
   private readonly sleepImpl: (ms: number) => Promise<void>;
   private lastRequestAt = 0;
@@ -255,8 +265,46 @@ export class GeminiEmbedder implements Embedder {
     this.maxRetries = Math.max(0, opts.maxRetries ?? 4);
     this.baseDelayMs = Math.max(10, opts.baseDelayMs ?? 500);
     this.baseUrl = (opts.baseUrl ?? 'https://generativelanguage.googleapis.com').replace(/\/+$/, '');
+    this.cacheDir = opts.cacheDir ? path.resolve(opts.cacheDir) : null;
+    this.lastEmbedCacheStats = { hits: 0, misses: 0, cacheDir: this.cacheDir };
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch;
     this.sleepImpl = opts.sleepImpl ?? defaultSleep;
+  }
+
+  private buildDocumentCacheKey(text: string): string {
+    return crypto
+      .createHash('sha256')
+      .update(`${this.model}\0${this.dim}\0RETRIEVAL_DOCUMENT\0${text}`, 'utf8')
+      .digest('hex');
+  }
+
+  private readCachedVector(hash: string): number[] | null {
+    if (!this.cacheDir) return null;
+    const filePath = path.join(this.cacheDir, `${hash}.json`);
+    if (!existsSync(filePath)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+      if (
+        Array.isArray(parsed) &&
+        parsed.length === this.dim &&
+        parsed.every((v) => typeof v === 'number' && Number.isFinite(v))
+      ) {
+        return parsed;
+      }
+    } catch {
+      // Bỏ qua file cache hỏng và tính lại từ API
+    }
+    return null;
+  }
+
+  private writeCachedVector(hash: string, vector: number[]): void {
+    if (!this.cacheDir) return;
+    try {
+      mkdirSync(this.cacheDir, { recursive: true });
+      writeFileSync(path.join(this.cacheDir, `${hash}.json`), JSON.stringify(vector), 'utf8');
+    } catch {
+      // Cache chỉ mang tính hỗ trợ; không làm hỏng tiến trình nạp nếu lỗi ghi đĩa
+    }
   }
 
   private async throttle(overrideMinIntervalMs?: number): Promise<void> {
@@ -406,30 +454,68 @@ export class GeminiEmbedder implements Embedder {
       }
     }
 
-    const results: number[][] = [];
+    const results: Array<number[] | undefined> = new Array(texts.length);
+    const hashes: Array<string | null> = new Array(texts.length).fill(null);
+    const missingIndices: number[] = [];
+    let hits = 0;
+
+    if (this.cacheDir) {
+      for (let i = 0; i < texts.length; i++) {
+        const hash = this.buildDocumentCacheKey(texts[i]);
+        hashes[i] = hash;
+        const cached = this.readCachedVector(hash);
+        if (cached) {
+          results[i] = cached;
+          hits++;
+        } else {
+          missingIndices.push(i);
+        }
+      }
+    } else {
+      for (let i = 0; i < texts.length; i++) {
+        missingIndices.push(i);
+      }
+    }
+
+    this.lastEmbedCacheStats = {
+      hits,
+      misses: missingIndices.length,
+      cacheDir: this.cacheDir,
+    };
+
+    if (missingIndices.length === 0) {
+      return results as number[][];
+    }
+
     const url = `${this.baseUrl}/v1beta/${this.modelResource}:batchEmbedContents`;
 
-    for (let start = 0; start < texts.length; start += this.batchSize) {
-      const batch = texts.slice(start, start + this.batchSize);
+    for (let start = 0; start < missingIndices.length; start += this.batchSize) {
+      const batchIndices = missingIndices.slice(start, start + this.batchSize);
       const payload = {
-        requests: batch.map((text) => ({
+        requests: batchIndices.map((idx) => ({
           model: this.modelResource,
-          content: { parts: [{ text }] },
+          content: { parts: [{ text: texts[idx] }] },
           taskType: 'RETRIEVAL_DOCUMENT',
           outputDimensionality: this.dim,
         })),
       };
       const data = await this.postJson<GeminiBatchEmbedResponse>(url, payload);
-      if (!Array.isArray(data.embeddings) || data.embeddings.length !== batch.length) {
+      if (!Array.isArray(data.embeddings) || data.embeddings.length !== batchIndices.length) {
         throw new Error(
-          `Gemini batchEmbedContents trả ${data.embeddings?.length ?? 0} vector, kỳ vọng ${batch.length}`
+          `Gemini batchEmbedContents trả ${data.embeddings?.length ?? 0} vector, kỳ vọng ${batchIndices.length}`
         );
       }
       for (let i = 0; i < data.embeddings.length; i++) {
-        results.push(this.finalizeVector(data.embeddings[i]?.values, `batch[${start + i}]`));
+        const textIdx = batchIndices[i];
+        const vec = this.finalizeVector(data.embeddings[i]?.values, `batch[${textIdx}]`);
+        results[textIdx] = vec;
+        const hash = hashes[textIdx];
+        if (hash) {
+          this.writeCachedVector(hash, vec);
+        }
       }
     }
-    return results;
+    return results as number[][];
   }
 
   async embedQuery(text: string): Promise<number[]> {
@@ -443,6 +529,17 @@ export class GeminiEmbedder implements Embedder {
     const data = await this.postJson<GeminiSingleEmbedResponse>(url, payload);
     return this.finalizeVector(data.embedding?.values, 'query');
   }
+}
+
+export function resolveLegalEmbedCacheDir(raw?: string): string | null {
+  if (raw === undefined || raw.trim() === '') {
+    return path.resolve(process.cwd(), 'tmp', 'legal-embed-cache');
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'off' || normalized === 'false' || normalized === '0' || normalized === 'none') {
+    return null;
+  }
+  return path.resolve(raw.trim());
 }
 
 export function createGeminiEmbedderFromEnv(
@@ -460,6 +557,7 @@ export function createGeminiEmbedderFromEnv(
   const maxTokens = parseLegalEmbedMaxTokens(env.LEGAL_EMBED_MAX_TOKENS);
   const batchSizeRaw = env.LEGAL_EMBED_BATCH_SIZE ? Number.parseInt(env.LEGAL_EMBED_BATCH_SIZE, 10) : 50;
   const rpmRaw = env.LEGAL_EMBED_RPM ? Number.parseInt(env.LEGAL_EMBED_RPM, 10) : 60;
+  const cacheDir = resolveLegalEmbedCacheDir(env.LEGAL_EMBED_CACHE_DIR);
   return new GeminiEmbedder({
     apiKey,
     model,
@@ -467,6 +565,7 @@ export function createGeminiEmbedderFromEnv(
     maxTokens,
     batchSize: Number.isFinite(batchSizeRaw) && batchSizeRaw > 0 ? batchSizeRaw : 50,
     rpm: Number.isFinite(rpmRaw) && rpmRaw > 0 ? rpmRaw : 60,
+    cacheDir,
   });
 }
 

@@ -8,3 +8,5 @@ spikes/
 *.pdf
 # File sao lưu dữ liệu Legal RAG cục bộ (chứa embedding lớn) — không commit lên repo.
 backups/
+# Cache embedding tạm theo hash nội dung khi nạp văn bản (tránh mất request khi gặp HTTP 429).
+tmp/
