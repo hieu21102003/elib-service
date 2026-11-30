@@ -27,9 +27,9 @@ COPY package.json package-lock.json ./
 #   docker compose exec elib npm run migrate
 #   docker compose exec elib npm run seed:categories
 #   docker compose exec elib npm run create-admin -- --email ... --password '...'
-# (tsx nằm ở devDependencies nên cài riêng bằng --no-save, không sửa package.json.)
+# (tsx nằm ở devDependencies nên cài global bằng -g, không sửa package.json.)
 RUN npm ci --omit=dev \
-  && npm install --no-save tsx@^4.19.3 \
+  && npm install -g tsx@^4.19.3 \
   && npm cache clean --force
 COPY --from=build --chown=node:node /app/dist ./dist
 # src/ + tsconfig.json cần cho tsx chạy các script ở src/scripts/*.ts.
