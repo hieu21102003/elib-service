@@ -30,6 +30,20 @@ documents:
     nguon_url: "https://vanban.chinhphu.vn/?pageid=27160&docid=217349"
     bi_danh: ["Luật Đường sắt", "Luật đường sắt 2025"]
 
+  - so_hieu: "135/2025/QH15"
+    file_nguon: "2026_37_135_2025_QH15.pdf"
+    loai_van_ban: "Luật"
+    ten_van_ban: "Luật Xây dựng"
+    ten_ngan: "Luật Xây dựng"
+    co_quan_ban_hanh: "Quốc hội"
+    ngay_ban_hanh: 2025-12-10
+    ngay_hieu_luc: 2026-07-01
+    trang_thai: "con_hieu_luc"
+    sua_doi_van_ban: ["50/2014/QH13", "58/2024/QH15", "55/2024/QH15", "61/2024/QH15", "95/2025/QH15"]
+    huong_dan: []
+    nguon_url: ""
+    bi_danh: ["Luật Xây dựng", "Luật Xây dựng 2025", "Luật Xây dựng năm 2025", "Luật 135/2025"]
+
   - so_hieu: "16/2026/NĐ-CP"
     file_nguon: "16_2026_ND-CP_690179.pdf"
     loai_van_ban: "Nghị định"
@@ -120,3 +134,16 @@ documents:
 #     ten_van_ban: "Văn bản kiểm thử tổng hợp (không dùng cho ingest)"
 #     ngay_ban_hanh: "2026-01-01"
 #     trang_thai: "con_hieu_luc"
+  - so_hieu: "135/2025/QH15"
+    file_nguon: "2026_37_135_2025_QH15.pdf"
+    loai_van_ban: "Luật"
+    ten_van_ban: "Luật Xây dựng"
+    ten_ngan: "Luật Xây dựng"
+    co_quan_ban_hanh: "Quốc hội"
+    ngay_ban_hanh: 2025-12-10
+    ngay_hieu_luc: 2026-07-01   # khoản 2, 3 Điều 43, Điều 71 và khoản 3, 4, 5 Điều 95 có hiệu lực từ 2026-01-01
+    trang_thai: "con_hieu_luc"
+    sua_doi_van_ban: ["50/2014/QH13", "58/2024/QH15", "55/2024/QH15", "61/2024/QH15", "95/2025/QH15"]   # thay thế 50/2014/QH13; sửa đổi/bãi bỏ một phần các luật còn lại tại Điều 93
+    huong_dan: []
+    nguon_url: ""
+    bi_danh: ["Luật Xây dựng", "Luật Xây dựng 2025"]
