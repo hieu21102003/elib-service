@@ -11,6 +11,13 @@ import {
 } from '../legal/chat.js';
 import { createGeminiEmbedderFromEnv, type Embedder } from '../legal/embeddings.js';
 import { MAX_FEEDBACK_NOTE_LENGTH } from '../legal/ui-helpers.js';
+import {
+  checkUserDailyLegalQuota,
+  isUserAllowedForLegalWidget,
+  listLegalDocumentsForUser,
+  parseLegalWidgetConfig,
+  type LegalWidgetConfigResponse,
+} from '../legal/widget.js';
 import { getCurrentUser } from './auth.js';
 
 const legalChatBodySchema = z.object({
@@ -28,6 +35,8 @@ export interface LegalRoutesDeps {
   embedder?: Embedder;
   llm?: LlmClient;
   env?: NodeJS.ProcessEnv;
+  /** Cho phép truyền đồng hồ giả trong unit test ranh giới ngày (giờ VN). */
+  now?: () => Date;
 }
 
 const UNAUTHORIZED_PAGE_HTML = `<!doctype html>
@@ -131,6 +140,54 @@ export function registerLegalRoutes(
     return { embedder: cachedEmbedder, llm: cachedLlm };
   }
 
+  const getEnv = (): NodeJS.ProcessEnv => deps.env ?? process.env;
+  const getNow = (): Date => (deps.now ? deps.now() : new Date());
+
+  // Cấu hình & hạn mức widget trợ lý pháp luật theo trạng thái đăng nhập (Phase A)
+  app.get(
+    '/api/legal/widget-config',
+    { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const env = getEnv();
+      const widgetCfg = parseLegalWidgetConfig(env);
+      const user = request.currentUser ?? (await getCurrentUser(pool, request.cookies));
+
+      if (!isActiveUser(user) || !isUserAllowedForLegalWidget(user, widgetCfg.allowedUserTypes)) {
+        const body: LegalWidgetConfigResponse = {
+          enabled: widgetCfg.enabled,
+          allowed: false,
+          dailyLimit: null,
+          remainingToday: null,
+        };
+        return reply.code(200).header('Cache-Control', 'private, no-store').send(body);
+      }
+
+      const quota = await checkUserDailyLegalQuota(pool, user, widgetCfg, getNow());
+      const body: LegalWidgetConfigResponse = {
+        enabled: widgetCfg.enabled,
+        allowed: true,
+        dailyLimit: quota.dailyLimit,
+        remainingToday: quota.remainingToday,
+      };
+      return reply.code(200).header('Cache-Control', 'private, no-store').send(body);
+    }
+  );
+
+  // Danh sách văn bản pháp luật cho widget: chỉ trả { so_hieu, ten_ngan } (Phase A)
+  app.get(
+    '/api/legal/documents',
+    { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const user = request.currentUser ?? (await getCurrentUser(pool, request.cookies));
+      if (!isActiveUser(user)) {
+        throw unauthorized('Vui lòng đăng nhập để xem danh sách văn bản pháp luật.');
+      }
+      // TODO: Lọc theo visibility (documents.visibility / quyền xem) khi legal_documents liên kết documents.
+      const documents = await listLegalDocumentsForUser(pool, user, getEnv());
+      return reply.code(200).header('Cache-Control', 'private, no-store').send({ documents });
+    }
+  );
+
   // Trang UI chat pháp luật tối thiểu (L3.1): BẮT BUỘC đăng nhập trước khi phục vụ trang chat
   app.get('/legal/chat', async (request, reply) => {
     const user = request.currentUser ?? (await getCurrentUser(pool, request.cookies));
@@ -165,7 +222,18 @@ export function registerLegalRoutes(
         throw badRequest('INVALID_INPUT', 'Câu hỏi không hợp lệ (1–2000 ký tự).');
       }
 
-      const env = deps.env ?? process.env;
+      const env = getEnv();
+      const widgetCfg = parseLegalWidgetConfig(env);
+      const quota = await checkUserDailyLegalQuota(pool, user, widgetCfg, getNow());
+      if (quota.exceeded) {
+        throw new AppError(
+          429,
+          'LEGAL_DAILY_LIMIT',
+          `Bạn đã đạt giới hạn ${quota.dailyLimit} lượt hỏi đáp trong ngày. Vui lòng thử lại vào ngày mai (theo giờ Việt Nam).`,
+          { dailyLimit: quota.dailyLimit, remainingToday: 0 }
+        );
+      }
+
       const isProd = (env.NODE_ENV ?? '').trim().toLowerCase() === 'production';
       const { embedder, llm } = resolveClients(env);
 

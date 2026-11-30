@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import path from 'node:path';
+import { parseLegalWidgetConfig } from './legal/widget.js';
 
 function intFromEnv(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -123,6 +124,14 @@ export interface AppConfig {
   tocMaxFileMb: number;
   /** Chỉ tự động trích xuất mục lục cho file gắn tiêu chuẩn (TOC_STANDARDS_ONLY, mặc định true). */
   tocStandardsOnly: boolean;
+  /** Bật/tắt widget trợ lý pháp luật ở frontend (LEGAL_WIDGET_ENABLED, mặc định false). */
+  legalWidgetEnabled: boolean;
+  /** Các user_type được phép dùng widget (LEGAL_WIDGET_ALLOWED_USER_TYPES, mặc định ['internal']). */
+  legalWidgetAllowedUserTypes: string[];
+  /** Hạn mức lượt hỏi đáp mỗi ngày theo giờ VN (LEGAL_DAILY_LIMIT_PER_USER, mặc định 30). */
+  legalDailyLimitPerUser: number;
+  /** Miễn hạn mức ngày cho admin hay không (LEGAL_DAILY_LIMIT_ADMIN_EXEMPT, mặc định true). */
+  legalDailyLimitAdminExempt: boolean;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -131,6 +140,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const previewRatioRaw = floatFromEnv('PREVIEW_RATIO', 0.2);
   const previewRatio = previewRatioRaw > 0 && previewRatioRaw <= 1 ? previewRatioRaw : 0.2;
   const storageRootRaw = env.STORAGE_ROOT ?? path.join(process.cwd(), 'storage');
+  const legalWidget = parseLegalWidgetConfig(env);
   return {
     databaseUrl: env.DATABASE_URL ?? 'postgres://elib:change-me@localhost:5432/elib',
     // Luôn resolve thành đường dẫn tuyệt đối; mọi join đều qua path.join.
@@ -171,7 +181,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     tocLockStaleMinutes: intFromEnv('TOC_LOCK_STALE_MINUTES', 15),
     tocFileTimeoutMs: intFromEnv('TOC_FILE_TIMEOUT_MS', 120000),
     tocMaxFileMb: intFromEnv('TOC_MAX_FILE_MB', 50),
-    tocStandardsOnly: boolFromEnv('TOC_STANDARDS_ONLY', true)
+    tocStandardsOnly: boolFromEnv('TOC_STANDARDS_ONLY', true),
+    legalWidgetEnabled: legalWidget.enabled,
+    legalWidgetAllowedUserTypes: legalWidget.allowedUserTypes,
+    legalDailyLimitPerUser: legalWidget.dailyLimit,
+    legalDailyLimitAdminExempt: legalWidget.adminExempt
   };
 }
 
