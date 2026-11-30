@@ -1,0 +1,149 @@
+# Metadata văn bản pháp luật do người dùng nhập tay cho pipeline legalmd.
+# Quy chuẩn đầy đủ xem tại tools/legalmd/SPEC.md (mục 3).
+#
+# LƯU Ý: File này CHỈ chứa dữ liệu do người dùng cung cấp cho văn bản thật.
+# Không điền trước dữ liệu giả cho văn bản thật tại đây.
+# Mọi mục fixture thử nghiệm (nếu có) PHẢI đặt:
+#   so_hieu bắt đầu bằng "TEST" (ví dụ "TEST/0000/NĐ-CP") VÀ fixture: true
+#
+# Các giá trị hợp lệ của trang_thai:
+#   - con_hieu_luc
+#   - het_hieu_luc_mot_phan
+#   - het_hieu_luc
+#   - chua_co_hieu_luc
+#
+# Mẫu khai báo một văn bản thật (bỏ dấu # và điền thông tin từ nguồn chính thức):
+#
+documents:
+  - so_hieu: "95/2025/QH15"
+    ban_hop_nhat: "75/VBHN-VPQH"
+    file_nguon: "75-vbhn-vpqh.pdf"
+    loai_van_ban: "Luật"
+    ten_van_ban: "Luật Đường sắt"
+    ten_ngan: "Luật Đường sắt"
+    co_quan_ban_hanh: "Quốc hội"
+    ngay_ban_hanh: 2025-06-27
+    ngay_hieu_luc: 2026-01-01
+    trang_thai: "con_hieu_luc"
+    sua_doi_van_ban: ["06/2017/QH14"]   # luật cũ bị thay thế
+    huong_dan: []
+    nguon_url: "https://vanban.chinhphu.vn/?pageid=27160&docid=217349"
+    bi_danh: ["Luật Đường sắt", "Luật đường sắt 2025"]
+
+  - so_hieu: "135/2025/QH15"
+    file_nguon: "2026_37_135_2025_QH15.pdf"
+    loai_van_ban: "Luật"
+    ten_van_ban: "Luật Xây dựng"
+    ten_ngan: "Luật Xây dựng"
+    co_quan_ban_hanh: "Quốc hội"
+    ngay_ban_hanh: 2025-12-10
+    ngay_hieu_luc: 2026-07-01
+    trang_thai: "con_hieu_luc"
+    sua_doi_van_ban: ["50/2014/QH13", "58/2024/QH15", "55/2024/QH15", "61/2024/QH15", "95/2025/QH15"]
+    huong_dan: []
+    nguon_url: ""
+    bi_danh: ["Luật Xây dựng", "Luật Xây dựng 2025", "Luật Xây dựng năm 2025", "Luật 135/2025"]
+
+  - so_hieu: "16/2026/NĐ-CP"
+    file_nguon: "16_2026_ND-CP_690179.pdf"
+    loai_van_ban: "Nghị định"
+    ten_van_ban: "Nghị định quy định chi tiết một số điều Luật Đường sắt"
+    ten_ngan: "Nghị định quy định chi tiết Luật Đường sắt"
+    co_quan_ban_hanh: "Chính phủ"
+    ngay_ban_hanh: 2026-01-14
+    ngay_hieu_luc: 2026-01-14
+    trang_thai: "con_hieu_luc"
+    sua_doi_van_ban: ["37/2019/NĐ-CP", "56/2018/NĐ-CP", "65/2018/NĐ-CP", "01/2022/NĐ-CP"]
+    huong_dan: ["95/2025/QH15"]
+    nguon_url: ""
+    bi_danh: ["NĐ 16/2026", "Nghị định 16"]
+    exclude_pages: "27-201"
+    phu_luc_khong_nap:
+      - "Phụ lục V (trang 196-201): Mẫu nhãn, biểu trưng hàng nguy hiểm — trang ảnh scan không có text layer (loại tường minh)"
+      - "Phụ lục I–IV (trang 27-195, gồm Phụ lục III danh mục 3.500 chất nguy hiểm dài 160 trang ~101.967 token ước lượng) — loại tường minh khi convert phần thân và bỏ phần mở đầu Phụ lục I cuối trang 26 bằng --skip-levels phu_luc"
+
+  - so_hieu: "67/2026/NĐ-CP"
+    file_nguon: "67_2026_ND-CP_696499.pdf"
+    loai_van_ban: "Nghị định"
+    ten_van_ban: "Nghị định quy định chi tiết và biện pháp thi hành về thiết kế kỹ thuật tổng thể của dự án đầu tư xây dựng tuyến đường sắt quốc gia, tuyến đường sắt địa phương"
+    ten_ngan: "Nghị định thiết kế kỹ thuật tổng thể (FEED) dự án đường sắt"
+    co_quan_ban_hanh: "Chính phủ"
+    ngay_ban_hanh: 2026-03-04
+    ngay_hieu_luc: 2026-03-04
+    trang_thai: "het_hieu_luc_mot_phan"
+    sua_doi_van_ban: ["175/2024/NĐ-CP", "06/2021/NĐ-CP", "123/2025/NĐ-CP"]
+    huong_dan: ["95/2025/QH15"]
+    nguon_url: ""
+    bi_danh: ["NĐ 67/2026", "Nghị định 67"]
+
+  - so_hieu: "123/2025/NĐ-CP"
+    file_nguon: "123_2025_ND-CP_660558.pdf"
+    loai_van_ban: "Nghị định"
+    ten_van_ban: "Nghị định quy định chi tiết về thiết kế kỹ thuật tổng thể và cơ chế đặc thù cho một số dự án đường sắt"
+    ten_ngan: "Nghị định thiết kế FEED và cơ chế đặc thù dự án đường sắt"
+    co_quan_ban_hanh: "Chính phủ"
+    ngay_ban_hanh: 2025-06-11
+    ngay_hieu_luc: 2025-06-11
+    trang_thai: "het_hieu_luc_mot_phan"
+    sua_doi_van_ban: []
+    huong_dan: ["172/2024/QH15", "187/2025/QH15", "188/2025/QH15"]
+    nguon_url: ""
+    bi_danh: ["NĐ 123/2025", "Nghị định 123"]
+
+  - so_hieu: "206/2026/NĐ-CP"
+    file_nguon: "206_2026_ND-CP_457659.pdf"
+    loai_van_ban: "Nghị định"
+    ten_van_ban: "Nghị định quy định chi tiết về quản lý chi phí đầu tư xây dựng"
+    ten_ngan: "Nghị định quản lý chi phí đầu tư xây dựng"
+    co_quan_ban_hanh: "Chính phủ"
+    ngay_ban_hanh: 2026-06-15
+    ngay_hieu_luc: 2026-07-01
+    trang_thai: "con_hieu_luc"
+    sua_doi_van_ban: ["10/2021/NĐ-CP"]
+    huong_dan: ["135/2025/QH15"]
+    nguon_url: ""
+    bi_danh: ["NĐ 206/2026", "Nghị định 206"]
+
+  - so_hieu: "217/2026/NĐ-CP"
+    file_nguon: "217_2026_ND-CP_696494.pdf"
+    loai_van_ban: "Nghị định"
+    ten_van_ban: "Nghị định quy định chi tiết một số điều của Luật Xây dựng về quản lý hoạt động xây dựng"
+    ten_ngan: "Nghị định quản lý hoạt động xây dựng"
+    co_quan_ban_hanh: "Chính phủ"
+    ngay_ban_hanh: 2026-06-19
+    ngay_hieu_luc: 2026-07-01
+    trang_thai: "con_hieu_luc"
+    sua_doi_van_ban: ["105/2025/NĐ-CP", "175/2024/NĐ-CP", "67/2026/NĐ-CP", "140/2025/NĐ-CP"]
+    huong_dan: ["135/2025/QH15"]
+    nguon_url: ""
+    bi_danh: ["NĐ 217/2026", "Nghị định 217"]
+    phu_luc_khong_nap:
+      - "Phụ lục I (65.734 ký tự, ~18.782 token ước lượng, biểu mẫu) — bỏ qua khi ingest bằng --skip-levels phu_luc"
+      - "Phụ lục II (29.038 ký tự, ~8.297 token ước lượng, biểu mẫu) — bỏ qua khi ingest bằng --skip-levels phu_luc"
+      - "Phụ lục III (6.680 ký tự, ~1.909 token ước lượng, danh mục phân loại) — bỏ qua khi ingest bằng --skip-levels phu_luc"
+      - "Phụ lục IV (5.064 ký tự, ~1.447 token ước lượng, danh mục/bảng) — bỏ qua khi ingest bằng --skip-levels phu_luc"
+    # Tùy chọn: tên file .docx trong data/raw/ nếu khác slug từ so_hieu
+    # raw_file: "<ten-file>.docx"
+    # Tùy chọn: danh sách số Điều được phép vắng (vd văn bản hợp nhất có Điều xóa hẳn số)
+    # allowed_article_gaps: ["15"]
+#
+# Mẫu mục fixture thử nghiệm (bước ingest PHẢI từ chối):
+#   - so_hieu: "TEST/0000/NĐ-CP"
+#     fixture: true
+#     loai_van_ban: "Nghị định"
+#     ten_van_ban: "Văn bản kiểm thử tổng hợp (không dùng cho ingest)"
+#     ngay_ban_hanh: "2026-01-01"
+#     trang_thai: "con_hieu_luc"
+  - so_hieu: "135/2025/QH15"
+    file_nguon: "2026_37_135_2025_QH15.pdf"
+    loai_van_ban: "Luật"
+    ten_van_ban: "Luật Xây dựng"
+    ten_ngan: "Luật Xây dựng"
+    co_quan_ban_hanh: "Quốc hội"
+    ngay_ban_hanh: 2025-12-10
+    ngay_hieu_luc: 2026-07-01   # khoản 2, 3 Điều 43, Điều 71 và khoản 3, 4, 5 Điều 95 có hiệu lực từ 2026-01-01
+    trang_thai: "con_hieu_luc"
+    sua_doi_van_ban: ["50/2014/QH13", "58/2024/QH15", "55/2024/QH15", "61/2024/QH15", "95/2025/QH15"]   # thay thế 50/2014/QH13; sửa đổi/bãi bỏ một phần các luật còn lại tại Điều 93
+    huong_dan: []
+    nguon_url: ""
+    bi_danh: ["Luật Xây dựng", "Luật Xây dựng 2025"]

@@ -1,0 +1,13 @@
+# Raw input documents (copyrighted / large), dev-only outputs, and generated validation/review reports
+data/raw/
+data/dev_normalized/
+data/reports/
+
+# Python build & virtual environment artifacts
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
