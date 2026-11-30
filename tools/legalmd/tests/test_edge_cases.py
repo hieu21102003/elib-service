@@ -579,3 +579,91 @@ def test_bullet_auto_numbering_and_indent_never_code_block(tmp_path: Path) -> No
     for ln in md.splitlines():
         assert not ln.startswith("    "), f"Unexpected >=4-space indent: {ln!r}"
 
+
+def test_signature_stripping_ocr_case_and_after_last_article_only() -> None:
+    """Regression (95/2025/QH15 + 135/2025/QH15):
+    (a) ALL-CAPS OCR 'VAN PHONG QUOC HQI...' at document tail is stripped, while lowercase/mixed-case prose is ignored;
+    (b) 'Văn phòng Quốc hội, Bộ, cơ quan ngang Bộ...' inside Điều 43 is preserved;
+    (c) ALL-CAPS lines matching signature headers before the final Điều are never stripped; appendix 'Điều 1.' does not shield the main signature block.
+    """
+    from types import SimpleNamespace
+    from legalmd.clean import is_signature_start_line
+
+    # (a) Unit pattern checks: ALL-CAPS OCR matches, mixed-case / lowercase prose does NOT
+    assert is_signature_start_line("VAN PHONG QUOC HQI xAc TH\\JC VAN BAN H{}P NHAT")
+    assert is_signature_start_line("VĂN PHÒNG QUỐC HỘI")
+    assert is_signature_start_line("XÁC THỰC VĂN BẢN HỢP NHẤT")
+    assert is_signature_start_line("CHỦ TỊCH QUỐC HỘI")
+    assert is_signature_start_line("Nơi nhận:")
+    assert is_signature_start_line("(Đã ký)")
+
+    assert not is_signature_start_line("Van phong Quoc hoi phoi hop voi cac bo")
+    assert not is_signature_start_line(
+        "Văn phòng Quốc hội, Bộ, cơ quan ngang Bộ, cơ quan thuộc Chính phủ, cơ quan"
+    )
+    assert not is_signature_start_line("Chủ tịch Quốc hội quyết định theo thẩm quyền.")
+    assert not is_signature_start_line("Bộ trưởng Bộ Xây dựng quy định chi tiết.")
+
+    def make_blocks(lines: list[str]) -> list[SimpleNamespace]:
+        return [
+            SimpleNamespace(block_type="paragraph", index=i, text=line)
+            for i, line in enumerate(lines)
+        ]
+
+    # (a) Tail OCR signature block after final Điều 59 MUST be stripped (matches 95/2025/QH15)
+    cleaned_a, dropped_a = clean_blocks(
+        make_blocks(
+            [
+                "Điều 59. Quy định chuyển tiếp",
+                "3. Nội dung chuyển tiếp cuối cùng.",
+                "VAN PHONG QUOC HQI xAc TH\\JC VAN BAN H{}P NHAT",
+                "S6: NBHN-VPQH",
+                "Nlfi nhi•i .n: CHUNHIEM",
+            ]
+        )
+    )
+    texts_a = [b.text for b in cleaned_a]
+    assert texts_a == [
+        "Điều 59. Quy định chuyển tiếp",
+        "3. Nội dung chuyển tiếp cuối cùng.",
+    ]
+    assert any(d["reason"] == "signature_block_start" for d in dropped_a)
+
+    # (b) + (c) Mixed-case prose in Điều 43 AND ALL-CAPS signature-pattern line before final Điều MUST be kept;
+    # real signature AFTER final Điều 44 MUST be stripped even if PHỤ LỤC I has nested "Điều 1."
+    cleaned_bc, dropped_bc = clean_blocks(
+        make_blocks(
+            [
+                "Căn cứ Hiến pháp nước Cộng hòa xã hội chủ nghĩa Việt Nam;",
+                "Điều 43. Quy định chung về cấp giấy phép xây dựng",
+                "Văn phòng Quốc hội, Bộ, cơ quan ngang Bộ, cơ quan thuộc Chính phủ, cơ quan",
+                "CHỦ TỊCH QUỐC HỘI",
+                "VĂN PHÒNG QUỐC HỘI",
+                "Nơi nhận:",
+                "Điều 44. Cấp giấy phép xây dựng",
+                "1. Thẩm quyền cấp giấy phép xây dựng.",
+                "CHỦ TỊCH QUỐC HỘI",
+                "Nguyễn Văn A",
+                "Nơi nhận:",
+                "- Như trên;",
+                "PHỤ LỤC I. MẪU BIỂU",
+                "Điều 1. Mẫu quyết định phê duyệt",
+            ]
+        )
+    )
+    texts_bc = [b.text for b in cleaned_bc]
+    assert texts_bc == [
+        "Căn cứ Hiến pháp nước Cộng hòa xã hội chủ nghĩa Việt Nam;",
+        "Điều 43. Quy định chung về cấp giấy phép xây dựng",
+        "Văn phòng Quốc hội, Bộ, cơ quan ngang Bộ, cơ quan thuộc Chính phủ, cơ quan",
+        "CHỦ TỊCH QUỐC HỘI",
+        "VĂN PHÒNG QUỐC HỘI",
+        "Nơi nhận:",
+        "Điều 44. Cấp giấy phép xây dựng",
+        "1. Thẩm quyền cấp giấy phép xây dựng.",
+        "PHỤ LỤC I. MẪU BIỂU",
+        "Điều 1. Mẫu quyết định phê duyệt",
+    ]
+    assert any(d["reason"] == "signature_block_start" for d in dropped_bc)
+
+

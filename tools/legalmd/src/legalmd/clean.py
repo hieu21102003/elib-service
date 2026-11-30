@@ -50,9 +50,9 @@ RE_PLACE_DATE_LINE = re.compile(
     re.IGNORECASE,
 )
 RE_SIGNATURE_START = re.compile(
-    r"^(?:Nơi\s+nhận\s*:|"
-    r"XÁC\s+THỰC\s+VĂN\s+BẢN\s+HỢP\s+NHẤT.*|"
-    r"VĂN\s+PHÒNG\s+QUỐC\s+HỘI.*|"
+    r"^(?:(?i:Nơi\s+nhận\s*:)|"
+    r"XÁC\s+THỰC\s+VĂN\s+BẢN\s+HỢP\s+NHẤT(?:\s+.*)?|"
+    r"VĂN\s+PHÒNG\s+QUỐC\s+HỘI(?:\s+CỘNG\s+H[ÒO][ÀA].*)?|"
     r"VAN\s+PHONG\s+QUOC\s+H.*|"
     r"TM\.\s*(?:CHÍNH\s+PHỦ|ỦY\s+BAN|QUỐC\s+HỘI|BỘ|HỘI\s+ĐỒNG)|"
     r"KT\.\s*(?:THỦ\s+TƯỚNG|BỘ\s+TRƯỞNG|CHỦ\s+TỊCH)|"
@@ -64,9 +64,9 @@ RE_SIGNATURE_START = re.compile(
     r"THỨ\s+TRƯỞNG|"
     r"CHÁNH\s+ÁN|"
     r"VIỆN\s+TRƯỞNG|"
-    r"\(Đã\s+ký(?:\s+và\s+đóng\s+dấu)?\))$",
-    re.IGNORECASE,
+    r"(?i:\(Đã\s+ký(?:\s+và\s+đóng\s+dấu)?\)))$"
 )
+RE_ARTICLE_HEADING_START = re.compile(r"^Điều\s+\d+[a-zđ]?(?:\.|:|\s|$)")
 RE_DIGITAL_SIGNATURE = re.compile(
     r"(?:^Ký\s+bởi\s*:|^Người\s+ký\s*:|^Ngày\s+ký\s*:|^Thời\s+gian\s+ký\s*:|"
     r"^Đơn\s+vị\s+ký\s*:|^Cơ\s+quan\s+ký\s*:|"
@@ -298,15 +298,24 @@ def clean_blocks(
     ]
     repeated_short = detect_repeating_short_lines(para_texts)
 
-    # First pass: locate where main body / preamble / consolidated intro starts
+    # First pass: locate where main body / preamble / consolidated intro starts,
+    # and locate the final main-body Điều heading (stopping before any PHỤ LỤC,
+    # since sample forms inside appendices may contain nested "Điều 1." lines).
     first_body_idx: int | None = None
+    last_article_idx: int | None = None
+    seen_appendix_in_scan = False
     for idx, blk in enumerate(blocks):
         if getattr(blk, "block_type", None) != "paragraph":
             continue
         txt = normalize_unicode(blk.text)
-        if RE_PREAMBLE_OR_BODY_START.match(txt) or RE_CONSOLIDATED_INTRO.search(txt):
+        if first_body_idx is None and (
+            RE_PREAMBLE_OR_BODY_START.match(txt) or RE_CONSOLIDATED_INTRO.search(txt)
+        ):
             first_body_idx = idx
-            break
+        if last_article_idx is not None and RE_APPENDIX_START.match(txt):
+            seen_appendix_in_scan = True
+        if not seen_appendix_in_scan and RE_ARTICLE_HEADING_START.match(txt):
+            last_article_idx = idx
 
     # Locate signature block(s): after at least one Điều, before PHỤ LỤC or EOF
     seen_article = False
@@ -444,11 +453,16 @@ def clean_blocks(
             continue
 
         # Track whether we have entered main articles
-        if re.match(r"^Điều\s+\d+[a-zđ]?(?:\.|:|\s|$)", txt):
+        if RE_ARTICLE_HEADING_START.match(txt):
             seen_article = True
 
-        # Detect start of signature block after articles
-        if seen_article and is_signature_start_line(txt):
+        # Detect start of signature block ONLY strictly after the final main-body Điều
+        if (
+            seen_article
+            and last_article_idx is not None
+            and idx > last_article_idx
+            and is_signature_start_line(txt)
+        ):
             in_signature = True
             dropped.append(
                 {
