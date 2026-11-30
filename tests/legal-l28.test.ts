@@ -21,6 +21,9 @@ import { DEFAULT_LEGAL_EMBED_DIM, DeterministicFakeEmbedder, type Queryable } fr
 import type { AvailableLegalDocSummary, RetrievedLegalChunk, RetrieveLegalResult } from '../src/legal/retrieve.js';
 import {
   evaluateCase,
+  matchesAllCitations,
+  matchesAnyCitation,
+  matchesSingleCitation,
   parseEvalQuestionsYaml,
   summarizeEvalOutcomes,
 } from '../src/scripts/legal-eval.js';
@@ -735,5 +738,295 @@ describe('L2.8 Mục 6 — Bộ eval v2 (45 câu nháp) & logic legal:eval chỉ
     expect(summary.unverifiedRunCount).toBe(1);
     expect(summary.unverifiedPassedPreview).toBe(0);
     expect(summary.byGroup.B).toEqual({ total: 1, passed: 1, passRate: 1, unverified: 1 });
+  });
+});
+
+describe('P0.2 — Ngữ nghĩa grader citation (primary=AND, acceptable=OR) & tương thích bộ cũ', () => {
+  function makeMockChatResult(
+    citations: Array<{ so_hieu: string; dieu: string; khoan?: string; diem?: string; quote?: string }>
+  ) {
+    return {
+      answer: citations.length > 0 ? 'Câu trả lời mock' : 'Tôi không tìm thấy quy định này.',
+      citations: citations.map((c) => ({
+        so_hieu: c.so_hieu,
+        ten_van_ban: c.so_hieu,
+        dieu: c.dieu,
+        ...(c.khoan ? { khoan: c.khoan } : {}),
+        ...(c.diem ? { diem: c.diem } : {}),
+        quote: c.quote ?? 'Trích dẫn mock',
+      })),
+      confidence: 'high' as const,
+      status: 'ok' as const,
+      warnings: [],
+      usage: { inputTokens: 50, outputTokens: 15 },
+      latencyMs: 10,
+      gateBranch: 'd' as const,
+      rejectedCitationsCount: 0,
+    };
+  }
+
+  it('1) primary khớp -> passed=true, citationMatchTier=primary, không gắn reason', () => {
+    const out = evaluateCase(
+      {
+        id: 'T01',
+        group: 'A',
+        question: 'Q',
+        expect: 'answered',
+        expected_citations: {
+          primary: [{ so_hieu: '95/2025/QH15', dieu: '19', khoan: '1', diem: 'b' }],
+          acceptable: [{ so_hieu: '95/2025/QH15', dieu: '19' }],
+        },
+        verified: false,
+      },
+      makeMockChatResult([{ so_hieu: '95/2025/QH15', dieu: '19', khoan: '1', diem: 'b' }])
+    );
+    expect(out.passed).toBe(true);
+    expect(out.citationMatchTier).toBe('primary');
+    expect(out.reason).toBeUndefined();
+  });
+
+  it('2) primary không khớp nhưng 1 acceptable thay thế khớp -> passed=true, citationMatchTier=acceptable', () => {
+    const out = evaluateCase(
+      {
+        id: 'T02',
+        group: 'B',
+        question: 'Q',
+        expect: 'answered',
+        expected_citations: {
+          primary: [{ so_hieu: '95/2025/QH15', dieu: '46', khoan: '6' }],
+          acceptable: [{ so_hieu: '95/2025/QH15', dieu: '56', khoan: '3' }],
+        },
+        verified: false,
+      },
+      makeMockChatResult([{ so_hieu: '95/2025/QH15', dieu: '56', khoan: '3' }])
+    );
+    expect(out.passed).toBe(true);
+    expect(out.citationMatchTier).toBe('acceptable');
+    expect(out.reason).toBe('matched acceptable_citation');
+  });
+
+  it('3) nhiều phương án acceptable (2 và 3 phần tử) mà chỉ 1 phương án khớp -> passed=true (OR)', () => {
+    const twoAlt = evaluateCase(
+      {
+        id: 'T03a',
+        group: 'C',
+        question: 'Q',
+        expect: 'answered',
+        expected_citations: {
+          primary: [{ so_hieu: '95/2025/QH15', dieu: '18' }],
+          acceptable: [
+            { so_hieu: '67/2026/NĐ-CP', dieu: '32', khoan: '1' },
+            { so_hieu: '123/2025/NĐ-CP', dieu: '57' },
+          ],
+        },
+        verified: false,
+      },
+      makeMockChatResult([{ so_hieu: '67/2026/NĐ-CP', dieu: '32', khoan: '1' }])
+    );
+    expect(twoAlt.passed).toBe(true);
+    expect(twoAlt.citationMatchTier).toBe('acceptable');
+
+    const threeAlt = evaluateCase(
+      {
+        id: 'T03b',
+        group: 'C',
+        question: 'Q',
+        expect: 'answered',
+        expected_citations: {
+          primary: [{ so_hieu: '206/2026/NĐ-CP', dieu: '36' }],
+          acceptable: [
+            { so_hieu: '95/2025/QH15', dieu: '59' },
+            { so_hieu: '67/2026/NĐ-CP', dieu: '33' },
+            { so_hieu: '217/2026/NĐ-CP', dieu: '75' },
+          ],
+        },
+        verified: false,
+      },
+      makeMockChatResult([{ so_hieu: '217/2026/NĐ-CP', dieu: '75' }])
+    );
+    expect(threeAlt.passed).toBe(true);
+    expect(threeAlt.citationMatchTier).toBe('acceptable');
+  });
+
+  it('4) tập citation bắt buộc nhiều phần tử khớp ĐỦ tất cả -> passed=true (AND cho cả tiered primary & flat v1)', () => {
+    const tieredFull = evaluateCase(
+      {
+        id: 'T04a',
+        group: 'C',
+        question: 'Q',
+        expect: 'answered',
+        expected_citations: {
+          primary: [
+            { so_hieu: '135/2025/QH15', dieu: '17' },
+            { so_hieu: '217/2026/NĐ-CP', dieu: '56' },
+          ],
+        },
+        verified: false,
+      },
+      makeMockChatResult([
+        { so_hieu: '135/2025/QH15', dieu: '17' },
+        { so_hieu: '217/2026/NĐ-CP', dieu: '56', khoan: '1' },
+      ])
+    );
+    expect(tieredFull.passed).toBe(true);
+    expect(tieredFull.citationMatchTier).toBe('primary');
+
+    const flatFull = evaluateCase(
+      {
+        id: 'T04b',
+        group: 'C',
+        question: 'Q',
+        expect: 'answered',
+        expected_citations: [
+          { so_hieu: '135/2025/QH15', dieu: '17' },
+          { so_hieu: '217/2026/NĐ-CP', dieu: '56' },
+        ],
+        verified: false,
+      },
+      makeMockChatResult([
+        { so_hieu: '135/2025/QH15', dieu: '17' },
+        { so_hieu: '217/2026/NĐ-CP', dieu: '56' },
+      ])
+    );
+    expect(flatFull.passed).toBe(true);
+    expect(flatFull.citationMatchTier).toBe('primary');
+  });
+
+  it('5) tập citation bắt buộc nhiều phần tử chỉ khớp MỘT PHẦN -> PHẢI FAIL', () => {
+    const tieredPartial = evaluateCase(
+      {
+        id: 'T05a',
+        group: 'C',
+        question: 'Q',
+        expect: 'answered',
+        expected_citations: {
+          primary: [
+            { so_hieu: '135/2025/QH15', dieu: '17' },
+            { so_hieu: '217/2026/NĐ-CP', dieu: '56' },
+          ],
+          acceptable: [],
+        },
+        verified: false,
+      },
+      makeMockChatResult([{ so_hieu: '135/2025/QH15', dieu: '17' }])
+    );
+    expect(tieredPartial.passed).toBe(false);
+    expect(tieredPartial.citationMatchTier).toBe('none');
+
+    const flatPartial = evaluateCase(
+      {
+        id: 'T05b',
+        group: 'C',
+        question: 'Q',
+        expect: 'answered',
+        expected_citations: [
+          { so_hieu: '135/2025/QH15', dieu: '17' },
+          { so_hieu: '217/2026/NĐ-CP', dieu: '56' },
+        ],
+        verified: false,
+      },
+      makeMockChatResult([{ so_hieu: '217/2026/NĐ-CP', dieu: '56' }])
+    );
+    expect(flatPartial.passed).toBe(false);
+    expect(flatPartial.citationMatchTier).toBe('none');
+  });
+
+  it('6) acceptable rỗng ([]) và helper rỗng không gây false pass', () => {
+    const emptyAccFail = evaluateCase(
+      {
+        id: 'T06',
+        group: 'A',
+        question: 'Q',
+        expect: 'answered',
+        expected_citations: {
+          primary: [{ so_hieu: '95/2025/QH15', dieu: '19' }],
+          acceptable: [],
+        },
+        verified: false,
+      },
+      makeMockChatResult([{ so_hieu: '95/2025/QH15', dieu: '37' }])
+    );
+    expect(emptyAccFail.passed).toBe(false);
+    expect(emptyAccFail.citationMatchTier).toBe('none');
+
+    const sampleRes = makeMockChatResult([{ so_hieu: '95/2025/QH15', dieu: '19' }]);
+    expect(matchesAllCitations([], sampleRes.citations)).toBe(false);
+    expect(matchesAnyCitation([], sampleRes.citations)).toBe(false);
+    expect(matchesSingleCitation({ so_hieu: '95/2025/QH15', dieu: '19' }, sampleRes.citations)).toBe(true);
+  });
+
+  it('7) không có citation hợp lệ (mảng rỗng hoặc citation sai) -> fail rõ ràng', () => {
+    const noCit = evaluateCase(
+      {
+        id: 'T07a',
+        group: 'A',
+        question: 'Q',
+        expect: 'answered',
+        expected_citations: { primary: [{ so_hieu: '95/2025/QH15', dieu: '19' }] },
+        verified: false,
+      },
+      makeMockChatResult([])
+    );
+    expect(noCit.actual).toBe('refused');
+    expect(noCit.passed).toBe(false);
+    expect(noCit.reason).toBe('expect=answered, actual=refused');
+
+    const wrongCit = evaluateCase(
+      {
+        id: 'T07b',
+        group: 'A',
+        question: 'Q',
+        expect: 'answered',
+        expected_citations: {
+          primary: [{ so_hieu: '95/2025/QH15', dieu: '19', khoan: '1' }],
+          acceptable: [{ so_hieu: '95/2025/QH15', dieu: '18' }],
+        },
+        verified: false,
+      },
+      makeMockChatResult([
+        { so_hieu: '95/2025/QH15', dieu: '19', khoan: '2' },
+        { so_hieu: '16/2026/NĐ-CP', dieu: '18' },
+      ])
+    );
+    expect(wrongCit.actual).toBe('answered');
+    expect(wrongCit.passed).toBe(false);
+    expect(wrongCit.citationMatchTier).toBe('none');
+  });
+
+  it('8) hồi quy bộ v1 (legal-questions.yaml) & v2 (legal-questions-v2.yaml) giữ nguyên ngữ nghĩa cũ và mở khóa OR cho C01/C02', () => {
+    const v1Items = parseEvalQuestionsYaml(readFileSync(path.resolve('eval', 'legal-questions.yaml'), 'utf8'));
+    const q01 = v1Items.find((x) => x.id === 'Q01')!;
+    const q04 = v1Items.find((x) => x.id === 'Q04')!;
+    const q07 = v1Items.find((x) => x.id === 'Q07')!;
+
+    expect(evaluateCase(q01, makeMockChatResult([{ so_hieu: '95/2025/QH15', dieu: '19' }])).citationMatchTier).toBe(
+      'primary'
+    );
+    expect(
+      evaluateCase(q04, makeMockChatResult([{ so_hieu: '95/2025/QH15', dieu: '19', khoan: '2' }])).citationMatchTier
+    ).toBe('acceptable');
+    expect(
+      evaluateCase(q07, makeMockChatResult([{ so_hieu: '95/2025/QH15', dieu: '56', khoan: '3' }])).citationMatchTier
+    ).toBe('acceptable');
+
+    const v2Items = parseEvalQuestionsYaml(readFileSync(path.resolve('eval', 'legal-questions-v2.yaml'), 'utf8'));
+    const a01 = v2Items.find((x) => x.id === 'A01')!;
+    const g04 = v2Items.find((x) => x.id === 'G04')!;
+    const c01 = v2Items.find((x) => x.id === 'C01')!;
+    const c02 = v2Items.find((x) => x.id === 'C02')!;
+
+    expect(evaluateCase(a01, makeMockChatResult([{ so_hieu: '95/2025/QH15', dieu: '19' }])).citationMatchTier).toBe(
+      'acceptable'
+    );
+    expect(evaluateCase(g04, makeMockChatResult([{ so_hieu: '67/2026/NĐ-CP', dieu: '33', khoan: '1' }])).citationMatchTier).toBe(
+      'primary'
+    );
+    // C01 & C02 (với schema hiện tại): khớp 1 phần tử trong acceptable nay đạt acceptable thay vì đòi đủ 2-3 phần tử cùng lúc
+    expect(evaluateCase(c01, makeMockChatResult([{ so_hieu: '67/2026/NĐ-CP', dieu: '32', khoan: '1' }])).citationMatchTier).toBe(
+      'acceptable'
+    );
+    expect(evaluateCase(c02, makeMockChatResult([{ so_hieu: '217/2026/NĐ-CP', dieu: '75' }])).citationMatchTier).toBe(
+      'acceptable'
+    );
   });
 });
