@@ -51,6 +51,7 @@ export interface CreateAppOptions {
    * ra stdout như pino mặc định.
    */
   logStream?: NodeJS.WritableStream;
+  legalDeps?: LegalRoutesDeps;
 
 }
 

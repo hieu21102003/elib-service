@@ -134,7 +134,7 @@ export function parseEvalQuestionsYaml(yamlText: string): EvalQuestionItem[] {
         expect: current.expect,
         ...(current.expected_citations ? { expected_citations: current.expected_citations } : {}),
         ...(current.source_chunks ? { source_chunks: current.source_chunks } : {}),
-        verified: current.verified ?? true,
+        verified: current.verified ?? false,
         ...(notesVal ? { notes: notesVal, note: notesVal } : {}),
       });
     }
@@ -373,7 +373,7 @@ export function evaluateCase(item: EvalQuestionItem, res: LegalChatResult): Eval
     id: item.id,
     group: item.group,
     question: item.question,
-    verified: item.verified ?? true,
+    verified: item.verified ?? false,
     expect: item.expect,
     actual,
     passed,
