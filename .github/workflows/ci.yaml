@@ -1,13 +1,24 @@
-name: My first CI
-on:
-  push:
+name: cicd for elib-service
+on: 
+  push: 
     branches: 
-    - main 
-jobs:
-  test: 
+      - main
+jobs: 
+  build-test-deploy:
     runs-on: ubuntu-latest
     steps:
-    - name: start ci
-      run: echo "Starting CI Pipeline"
-    - name: complete ci
-      run: echo "CI Pipeline Completed"
+    - name: checkout code
+      uses: actions/checkout@v4
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+    - name: Install dependencies
+      run: npm ci
+    - name: typecheck
+      run: npm run typecheck
+    - name: test
+      run: npm test
+    - name: build 
+      run: npm run build
