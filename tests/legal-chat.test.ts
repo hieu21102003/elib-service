@@ -666,11 +666,12 @@ describe('L2.4 Cổng quyết định (a, b, c, d) & Kiểm tra trích dẫn sau
         question: 'Quy hoạch mạng lưới đường sắt do ai lập?',
         expect: 'answered',
         expected_citations: [{ dieu: '19', khoan: '2' }],
+        verified: true,
       },
       rAns
     );
     const o2 = evaluateCase(
-      { id: 'Q2', group: 'out_of_scope', question: 'Công thức nấu phở bò', expect: 'refused' },
+      { id: 'Q2', group: 'out_of_scope', question: 'Công thức nấu phở bò', expect: 'refused', verified: true },
       rRef
     );
     const summary = summarizeEvalOutcomes([o1, o2]);
