@@ -36,8 +36,7 @@ services:
       retries: 10
 
   elib:
-    build: .
-    image: elib-service:latest
+    image: ghcr.io/hieu21102003/elib-service:latest
     container_name: elib-service
     restart: unless-stopped
     depends_on:
