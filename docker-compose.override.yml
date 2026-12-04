@@ -1,0 +1,7 @@
+services:
+  postgres:
+    volumes: !override
+      - /srv/elib/pgdata:/var/lib/postgresql/data
+  elib:
+    volumes: !override
+      - /srv/elib/storage:/data/storage
