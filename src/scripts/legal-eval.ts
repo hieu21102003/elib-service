@@ -51,7 +51,7 @@ export interface EvalQuestionItem {
   expect: EvalExpectation;
   expected_citations?: EvalExpectedCitationsSpec;
   source_chunks?: string[];
-  /** Mặc định true cho bộ v1 không khai báo; v2 đặt verified: false cho câu nháp và chỉ tính điểm trên verified: true. */
+  /** Mặc định false nếu không khai báo (thiếu trường không được tính là đã duyệt); chỉ tính điểm chính thức trên verified: true. */
   verified?: boolean;
   notes?: string;
   note?: string;
@@ -82,7 +82,7 @@ function parseInlineStringArray(val: string): string[] {
  * Hỗ trợ:
  *   - `expected_citations`: phẳng `[{ so_hieu?, dieu, khoan?, diem? }]` hoặc `{ primary: [...], acceptable?: [...] }`
  *   - `source_chunks`: inline `[...]` hoặc block list `- ...`
- *   - `verified`: boolean (`true`/`false`), mặc định `true` nếu không khai báo
+ *   - `verified`: boolean (`true`/`false`), mặc định `false` nếu không khai báo
  *   - `notes` / `note`
  */
 export function parseEvalQuestionsYaml(yamlText: string): EvalQuestionItem[] {
