@@ -10,3 +10,4 @@ spikes/
 backups/
 # Cache embedding tạm theo hash nội dung khi nạp văn bản (tránh mất request khi gặp HTTP 429).
 tmp/
+*.json.gz
