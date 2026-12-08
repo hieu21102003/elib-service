@@ -326,10 +326,11 @@ export function registerLegalRoutes(
 
       const cleanNote = parsed.data.note ? parsed.data.note.trim() || null : null;
 
-      // 4) Kiểm tra tồn tại bản ghi trong legal_chat_logs
+      // 4) Kiểm tra tồn tại bản ghi trong legal_chat_logs VÀ thuộc về user đang gọi.
+      // Không có điều kiện user_id thì mọi user đăng nhập đều gắn được feedback vào log bất kỳ.
       const logCheck = await pool.query<{ id: string | number }>(
-        'SELECT id FROM legal_chat_logs WHERE id = $1',
-        [parsed.data.chatLogId]
+        'SELECT id FROM legal_chat_logs WHERE id = $1 AND user_id = $2',
+        [parsed.data.chatLogId, user.id]
       );
       if (logCheck.rows.length === 0) {
         throw new AppError(

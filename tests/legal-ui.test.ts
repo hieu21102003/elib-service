@@ -40,7 +40,12 @@ function makeFakePool(validToken: string) {
   const validHash = createHash('sha256').update(validToken).digest('hex');
   let nextLogId = 100;
   let nextFeedbackId = 500;
-  const chatLogIds = new Set<number>([100]);
+  const chatLogIds = new Set<number>([100, 101]);
+  // Log 100 thuộc về session user giả lập; log 101 thuộc về user khác (dùng để test chặn feedback chéo).
+  const chatLogOwners = new Map<number, string>([
+    [100, '00000000-0000-4000-8000-000000000001'],
+    [101, '00000000-0000-4000-8000-000000000002'],
+  ]);
   const feedbacks: Array<{ id: number; chat_log_id: number; user_id: string; rating: number; note: string | null }> = [];
 
   const pool = {
@@ -76,10 +81,15 @@ function makeFakePool(validToken: string) {
         return { rows: [{ id: nextLogId }], rowCount: 1 };
       }
 
-      // SELECT id FROM legal_chat_logs WHERE id = $1
+      // SELECT id FROM legal_chat_logs WHERE id = $1 [AND user_id = $2]
+      // Fake pool mô phỏng ownership: nếu query có tham số user_id thì chỉ trả log thuộc user đó.
       if (sql.includes('SELECT id FROM legal_chat_logs WHERE id = $1')) {
         const id = Number(params[0]);
-        return chatLogIds.has(id) ? { rows: [{ id }], rowCount: 1 } : { rows: [], rowCount: 0 };
+        if (!chatLogIds.has(id)) return { rows: [], rowCount: 0 };
+        if (params.length > 1 && chatLogOwners.get(id) !== params[1]) {
+          return { rows: [], rowCount: 0 };
+        }
+        return { rows: [{ id }], rowCount: 1 };
       }
 
       // INSERT legal_chat_feedback
@@ -351,6 +361,21 @@ describe('L3.1 Routes — GET /legal/chat (bắt buộc đăng nhập), chatLogI
         payload: { chatLogId: 999999, rating: 1 },
       });
       expect(rMissing.statusCode).toBe(404);
+
+      // 6b) chatLogId thuộc về user khác -> 404 (không lộ là log tồn tại hay không)
+      const rOtherUser = await app.inject({
+        method: 'POST',
+        url: '/api/legal/chat/feedback',
+        headers: {
+          cookie: `${SESSION_COOKIE}=${token}`,
+          origin: 'http://localhost',
+          host: 'localhost',
+        },
+        payload: { chatLogId: 101, rating: 1 },
+      });
+      expect(rOtherUser.statusCode).toBe(404);
+      expect(rOtherUser.json().error.code).toBe('CHAT_LOG_NOT_FOUND');
+      expect(pool.feedbacks).toHaveLength(0);
 
       // 7) Hợp lệ -> 201 và lưu thành công
       const rOk = await app.inject({
