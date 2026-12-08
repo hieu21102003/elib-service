@@ -850,6 +850,10 @@ describe.skipIf(!hasDb)('Standards RAG A1/A2 — kiểm thử SQL thật trên P
       const uInternal = await insertUser('test-a2-int@example.invalid', 'internal');
       const uExtGranted = await insertUser('test-a2-ext1@example.invalid', 'external');
       const uExtNoGrant = await insertUser('test-a2-ext2@example.invalid', 'external');
+      // Chủ sở hữu riêng của 2 document dưới đây (khác uInternal): để draft chặn đúng
+      // "internal không phải chủ" theo visibleDocumentsWhere. Nếu để created_by =
+      // uInternal thì chính uInternal là chủ draft nên vẫn thấy TESTA2-3 (count ra 3).
+      const uOwner = await insertUser('test-a2-owner@example.invalid', 'internal');
 
       // Tạo 4 tiêu chuẩn: internal_only, restricted_external (published), restricted_external (draft), stub
       const insertStd = async (code: string, base: string, scope: DistributionScope, detail: 'full' | 'stub' = 'full') => {
@@ -867,11 +871,12 @@ describe.skipIf(!hasDb)('Standards RAG A1/A2 — kiểm thử SQL thật trên P
       const idStub = await insertStd('TESTA2-4:2024', 'TESTA2-4', 'public', 'stub');
 
       // Gắn document published+internal cho TESTA2-2 và draft+internal cho TESTA2-3
+      // (created_by = uOwner, khác uInternal, để draft chặn internal không phải chủ)
       await pool.query(
         `INSERT INTO documents (title, slug, visibility, status, standard_id, created_by)
          VALUES ('Doc Published', 'test-a2-pub', 'internal', 'published', $1, $3),
                 ('Doc Draft', 'test-a2-draft', 'internal', 'draft', $2, $3)`,
-        [idPubExt, idDraftExt, uInternal.id]
+        [idPubExt, idDraftExt, uOwner.id]
       );
 
       // Chèn chunk cho TESTA2-1 và TESTA2-2
@@ -928,9 +933,11 @@ describe.skipIf(!hasDb)('Standards RAG A1/A2 — kiểm thử SQL thật trên P
       // Dọn dữ liệu test
       await pool.query('DELETE FROM documents WHERE standard_id IN ($1, $2)', [idPubExt, idDraftExt]);
       await pool.query('DELETE FROM standards WHERE id IN ($1, $2, $3, $4)', [idInt, idPubExt, idDraftExt, idStub]);
-      await pool.query('DELETE FROM users WHERE id IN ($1, $2, $3)', [uInternal.id, uExtGranted.id, uExtNoGrant.id]);
+      await pool.query('DELETE FROM users WHERE id IN ($1, $2, $3, $4)', [uInternal.id, uExtGranted.id, uExtNoGrant.id, uOwner.id]);
     } finally {
       await pool.end();
     }
-  });
+    // Test DB này áp dụng 8 migration rồi mới chạy: chạy riêng đã mất ~5 giây
+    // nên timeout mặc định 5 giây của Vitest là quá chặt.
+  }, 60_000);
 });

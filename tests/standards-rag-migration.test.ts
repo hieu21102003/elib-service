@@ -239,5 +239,7 @@ describe.skipIf(!hasDb)('Migration 013 Standards RAG chặng A — kiểm thử 
     } finally {
       await pool.end();
     }
-  });
+    // Test này áp dụng 13 migration + DOWN/UP nhiều lần: chạy riêng đã mất ~13 giây
+    // trên tecco1 nên timeout mặc định 5 giây của Vitest là quá chặt.
+  }, 60_000);
 });
