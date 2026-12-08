@@ -874,6 +874,7 @@ export interface LookupRelation {
    */
   other_normalized_code: string | null;
   other_code_display: string | null;
+  other_detail_level?: DetailLevel | null;
 }
 
 export interface LookupResult {
@@ -909,7 +910,8 @@ export async function listStandardRelations(
     `SELECT 'outgoing' AS direction, r.type, r.to_code_raw, r.to_norm, r.to_base_key,
             r.to_id, r.from_id, r.source,
             t.normalized_code AS other_normalized_code,
-            t.code_display AS other_code_display
+            t.code_display AS other_code_display,
+            t.detail_level AS other_detail_level
        FROM standard_relations r
        LEFT JOIN standards t ON t.id = r.to_id
       WHERE r.from_id = $1
@@ -917,7 +919,8 @@ export async function listStandardRelations(
      SELECT 'incoming' AS direction, r.type, r.to_code_raw, r.to_norm, r.to_base_key,
             r.to_id, r.from_id, r.source,
             f.normalized_code AS other_normalized_code,
-            f.code_display AS other_code_display
+            f.code_display AS other_code_display,
+            f.detail_level AS other_detail_level
        FROM standard_relations r
        JOIN standards f ON f.id = r.from_id
       WHERE r.to_id = $1`,
