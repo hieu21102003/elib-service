@@ -930,6 +930,42 @@ export async function listStandardRelations(
 }
 
 /**
+ * Lọc relations của một lookup đã lọc quyền (A2): chỉ giữ cạnh mà đầu kia
+ * người gọi cũng được phép xem nội dung. Nếu không lọc, external được grant
+ * trên A sẽ biết mã của B qua `relations`/`replaces`/`replacedBy` dù B là
+ * `internal_only` và không có grant.
+ * - Cạnh chưa nối (`to_id` NULL, chỉ có `to_code_raw` từ nội dung của chính
+ *   tiêu chuẩn nguồn mà người gọi đã xem được) được giữ nguyên.
+ * - Cạnh nối tới tiêu chuẩn stub cũng bị lọc vì cổng quyền loại stub khỏi
+ *   truy xuất nội dung theo mặc định.
+ */
+export async function filterRelationsByAccess(
+  db: Queryable,
+  user: CurrentUser | null,
+  relations: LookupRelation[],
+  options: StandardLookupOptions = {}
+): Promise<LookupRelation[]> {
+  const otherIds = new Set<string>();
+  for (const r of relations) {
+    const otherId = r.direction === 'outgoing' ? r.to_id : r.from_id;
+    if (otherId !== null) otherIds.add(otherId);
+  }
+  if (otherIds.size === 0) return relations;
+  const access = visibleStandardContentsWhere(user, 2, 's', {
+    excludeStub: options.excludeStub ?? true
+  });
+  const res = await db.query<{ id: string }>(
+    `SELECT s.id FROM standards s WHERE s.id = ANY($1) AND ${access.sql}`,
+    [[...otherIds], ...access.params]
+  );
+  const allowed = new Set(res.rows.map((row) => row.id));
+  return relations.filter((r) => {
+    const otherId = r.direction === 'outgoing' ? r.to_id : r.from_id;
+    return otherId === null || allowed.has(otherId);
+  });
+}
+
+/**
  * Look up by user-typed code, normalized with the same light function.
  * Matching is dual-key: normalized_code OR code_key_raw (the
  * pre-year-rewrite form), so "14 TCN 58-88" finds the record stored
@@ -1043,7 +1079,13 @@ export async function lookupByCode(
     'SELECT source, detail_url, fetched_at FROM standard_sources WHERE standard_id = $1 ORDER BY fetched_at DESC',
     [standard.id]
   );
-  const relations = await listStandardRelations(pool, standard.id);
+  let relations = await listStandardRelations(pool, standard.id);
+  // Lookup đã lọc quyền (A2): relations chỉ được trả về khi đầu kia
+  // của cạnh cũng nằm trong quyền xem của người gọi — nếu không,
+  // `replaces`/`replacedBy` sẽ lộ mã tiêu chuẩn ngoài quyền.
+  if (enforceAccess) {
+    relations = await filterRelationsByAccess(pool, options?.user ?? null, relations, accessOpts);
+  }
   // Convenience derivations: replacement edges are stored one-direction
   // only ("B replaces A"), so `replacedBy` is read off the INCOMING
   // 'replaces' edge. Codes prefer code_display (as upstream writes

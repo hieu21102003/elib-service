@@ -67,6 +67,10 @@ describe('Migration 013 Standards RAG chặng A — kiểm tra cấu trúc tĩnh
     expect(sql).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS standard_citations_dedup_idx/i);
     expect(sql).toMatch(/COALESCE\(source_section_id,/i);
     expect(sql).toMatch(/COALESCE\(source_pdf_page,\s*0\)/i);
+    // Dedup có discriminator lần nhắc: cùng đích nhắc 2 lần trong cùng section+page+type
+    // là 2 lần viện dẫn riêng biệt, không được đụng UNIQUE (lỗi chặn job nạp).
+    expect(sql).toMatch(/occurrence_index\s+integer\s+NOT NULL\s+DEFAULT\s+0/i);
+    expect(sql).toMatch(/standard_citations_dedup_idx[\s\S]*?occurrence_index/i);
 
     // Không tạo cột vector ở chặng A
     expect(sql).not.toMatch(/\bvector\s*\(/i);
@@ -150,7 +154,9 @@ describe.skipIf(!hasDb)('Migration 013 Standards RAG chặng A — kiểm thử 
       });
 
       // 3. Kiểm tra standard_citations cho phép cùng target_norm ở 2 section/page khác nhau,
-      //    nhưng chặn trùng hoàn toàn ở cùng section + page + target_norm + citation_type
+      //    nhưng chặn trùng hoàn toàn ở cùng section + page + target_norm + citation_type.
+      //    Cùng đích nhắc lần 2 trong cùng section+page (occurrence_index khác) là 2 lần
+      //    viện dẫn riêng biệt và phải được phép.
       const sec1 = await pool.query<{ id: string }>(
         `INSERT INTO standard_sections (standard_id, section_key, clause_no, title, heading_path, section_role, position, pipeline_version)
          VALUES ($1, 'sec-1', '1', 'Mục 1', '1 Mục 1', 'main', 1, 'v1') RETURNING id`,
@@ -168,6 +174,13 @@ describe.skipIf(!hasDb)('Migration 013 Standards RAG chặng A — kiểm thử 
          VALUES ($1, $2, 3, 'TCVN 9999:2019', 'TCVN9999:2019', 'unlinked', 'normative', 'v1'),
                 ($1, $3, 5, 'TCVN 9999:2019', 'TCVN9999:2019', 'unlinked', 'normative', 'v1')`,
         [stdId, sec1.rows[0].id, sec2.rows[0].id]
+      );
+      // Lần nhắc thứ hai cùng đích, cùng section+page+type nhưng occurrence_index=1 -> được phép
+      await pool.query(
+        `INSERT INTO standard_citations
+           (source_standard_id, source_section_id, source_pdf_page, occurrence_index, target_code_raw, target_norm, link_status, citation_type, pipeline_version)
+         VALUES ($1, $2, 3, 1, 'TCVN 9999:2019', 'TCVN9999:2019', 'unlinked', 'normative', 'v1')`,
+        [stdId, sec1.rows[0].id]
       );
       await expect(
         pool.query(

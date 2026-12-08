@@ -395,6 +395,21 @@ class AccessFakePool {
       return { rows: revokedIds };
     }
 
+    // Pre-check của grantStandardAccess: grant chưa thu hồi cho cùng (user, target)
+    if (s.startsWith('SELECT id, expires_at FROM standard_access_grants')) {
+      const rows = this.grants
+        .filter(
+          (g) =>
+            g.user_id === params[0] &&
+            g.revoked_at === null &&
+            (g.standard_id ?? null) === (params[1] ?? null) &&
+            (g.standard_base_key ?? null) === (params[2] ?? null)
+        )
+        .sort((a, b) => b.granted_at.getTime() - a.granted_at.getTime())
+        .slice(0, 1);
+      return { rows: rows as unknown as Record<string, unknown>[] };
+    }
+
     if (s.startsWith('SELECT * FROM standard_access_grants')) {
       let rows = [...this.grants];
       if (s.includes('revoked_at IS NULL')) {
@@ -611,6 +626,43 @@ describe('grantStandardAccess / revokeStandardAccess / CLI standard-grants (Fake
     });
     expect(revoked.revokedCount).toBe(1);
     expect(await listStandardAccessGrants(db.asPool(), { userId: EXT_GRANTED_ID })).toHaveLength(0);
+  });
+
+  it('cấp lại sau khi hết hạn: thu hồi grant cũ rồi cấp mới; cấp trùng khi còn hiệu lực bị từ chối rõ nghĩa', async () => {
+    const db = new AccessFakePool();
+    db.addUser(USERS.admin);
+    db.addUser(USERS.extGranted);
+    db.standards.push(makeFakeStd());
+
+    const first = await grantStandardAccess(db.asPool(), {
+      userId: EXT_GRANTED_ID,
+      standardId: STD_RESTRICTED_ID,
+      grantedBy: ADMIN_ID,
+      expiresAt: FUTURE,
+      now: NOW
+    });
+
+    // Cấp trùng khi grant cũ còn hiệu lực -> lỗi rõ nghĩa, không phải lỗi PG thô
+    await expect(
+      grantStandardAccess(db.asPool(), {
+        userId: EXT_GRANTED_ID,
+        standardId: STD_RESTRICTED_ID,
+        grantedBy: ADMIN_ID,
+        now: NOW
+      })
+    ).rejects.toThrow(/đang hiệu lực/);
+
+    // Hết hạn -> cấp lại được, grant cũ bị thu hồi (không chặn INSERT mới)
+    db.grants[0].expires_at = PAST;
+    const second = await grantStandardAccess(db.asPool(), {
+      userId: EXT_GRANTED_ID,
+      standardId: STD_RESTRICTED_ID,
+      grantedBy: ADMIN_ID,
+      now: NOW
+    });
+    expect(second.id).not.toBe(first.id);
+    expect(db.grants.find((g) => g.id === first.id)?.revoked_at).not.toBeNull();
+    expect(await listStandardAccessGrants(db.asPool(), { userId: EXT_GRANTED_ID })).toHaveLength(1);
   });
 
   it('parseStandardGrantsArgs và executeStandardGrantsCommand hoạt động cho grant / revoke / list', async () => {
@@ -857,6 +909,21 @@ describe.skipIf(!hasDb)('Standards RAG A1/A2 — kiểm thử SQL thật trên P
       expect(await lookupAccessibleStandardByCode(pool, uExtNoGrant, 'TESTA2-2:2024')).toBeNull();
       expect((await lookupAccessibleStandardByCode(pool, uExtGranted, 'TESTA2-2:2024'))?.standard.id).toBe(idPubExt);
       expect(await findAccessibleStandardByCode(pool, uInternal, 'TESTA2-4:2024')).toBeNull();
+
+      // Relations không được lộ mã ngoài quyền: TESTA2-2 (restricted, đã grant cho
+      // external) replaces TESTA2-1 (internal_only, external không có grant).
+      await pool.query(
+        `INSERT INTO standard_relations (from_id, to_id, type, to_code_raw, to_norm, to_base_key, source)
+         VALUES ($1, $2, 'replaces', 'TESTA2-1:2024', 'TESTA2-1:2024', 'TESTA2-1', 'test')`,
+        [idPubExt, idInt]
+      );
+      const lookupExt = await lookupAccessibleStandardByCode(pool, uExtGranted, 'TESTA2-2:2024');
+      expect(lookupExt?.relations ?? []).toHaveLength(0);
+      expect(lookupExt?.replaces ?? []).toEqual([]);
+      expect(lookupExt?.replacedBy).toBeNull();
+      const lookupInt = await lookupAccessibleStandardByCode(pool, uInternal, 'TESTA2-2:2024');
+      expect(lookupInt?.relations.map((r) => r.to_id)).toContain(idInt);
+      expect(lookupInt?.replaces).toContain('TESTA2-1:2024');
 
       // Dọn dữ liệu test
       await pool.query('DELETE FROM documents WHERE standard_id IN ($1, $2)', [idPubExt, idDraftExt]);

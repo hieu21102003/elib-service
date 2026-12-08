@@ -275,12 +275,18 @@ CREATE INDEX IF NOT EXISTS standard_tables_formulas_job_idx
 -- Chỉ số duy nhất `standard_citations_dedup_idx` tính cả `source_section_id` và `source_pdf_page`
 -- (COALESCE cho trường hợp NULL) để cùng một tiêu chuẩn đích được viện dẫn ở nhiều điều khoản/trang
 -- khác nhau vẫn lưu đầy đủ mà không đụng UNIQUE.
+-- `occurrence_index` là số thứ tự lần nhắc (0, 1, 2, ...) trong cùng một
+-- (section, page, target_norm, citation_type): cùng một đích được nhắc nhiều lần trong cùng một
+-- điều/khoản và cùng trang vẫn là nhiều lần viện dẫn riêng biệt, không được gom thành một.
+-- Extractor (chặng B) gán theo thứ tự xuất hiện trong tài liệu; thiếu discriminator này thì
+-- lần nhắc thứ hai sẽ fail UNIQUE và chặn cả job nạp.
 CREATE TABLE IF NOT EXISTS standard_citations (
   id                 bigserial PRIMARY KEY,
   source_standard_id uuid NOT NULL REFERENCES standards(id) ON DELETE CASCADE,
   job_id             uuid REFERENCES standard_ingestion_jobs(id) ON DELETE SET NULL,
   source_section_id  uuid REFERENCES standard_sections(id) ON DELETE SET NULL,
   source_pdf_page    integer CHECK (source_pdf_page IS NULL OR source_pdf_page >= 1),
+  occurrence_index   integer NOT NULL DEFAULT 0 CHECK (occurrence_index >= 0),
   target_code_raw    text NOT NULL,
   target_norm        text NOT NULL,
   target_base_key    text,
@@ -299,7 +305,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS standard_citations_dedup_idx
     COALESCE(source_section_id, '00000000-0000-0000-0000-000000000000'::uuid),
     COALESCE(source_pdf_page, 0),
     target_norm,
-    citation_type
+    citation_type,
+    occurrence_index
   );
 
 CREATE INDEX IF NOT EXISTS standard_citations_source_idx

@@ -77,7 +77,8 @@ export interface StandardChunkRow {
  *    đăng nhập. Tài khoản nội bộ đang hoạt động (`user_type='internal'` hoặc `editor`/`admin`)
  *    mặc định xem được cả 3 mức `distribution_scope` (khớp mô hình `documents.visibility='internal'`),
  *    không yêu cầu cấp grant thủ công từng tiêu chuẩn.
- * 2) Quy tắc ghép với `documents.visibility` (chặt nhất thắng):
+ * 2) Quy tắc ghép với `documents.visibility` (bất kỳ document nào thỏa điều kiện
+ *    cũng mở khóa — EXISTS-any, KHÔNG phải "chặt nhất thắng"):
  *    - Nếu edition chưa có document gắn kèm -> chỉ xét Cổng 1 (`distribution_scope` + `standard_access_grants`).
  *    - Nếu edition có document `draft`/`hidden`/`private` -> bắt buộc thỏa `visibleDocumentsWhere`
  *      (chặn cả người nội bộ không phải chủ/editor/admin và chặn cả external có grant).
@@ -85,6 +86,11 @@ export interface StandardChunkRow {
  *      (`restricted_external` + grant hợp lệ) đọc nội dung/chunk; ngoại lệ này CHỈ áp dụng
  *      cho nội dung/chunk tại hàm này, KHÔNG được phép lan sang `/preview`, `/view`,
  *      `/download` hay phần `document`/`versions` của `GET /api/standards/:code/files`.
+ *    Lưu ý: với một edition có 2 document (ví dụ một `draft` và một `published+internal`),
+ *    document published sẽ mở khóa nội dung — hành vi có chủ ý của EXISTS-any (và của
+ *    `canAccessStandardContent` dùng `.some()` bên dưới). Quy ước "một tiêu chuẩn — một
+ *    document" chỉ được giữ ở luồng upload, chưa có UNIQUE trên `documents.standard_id`,
+ *    nên đừng đọc Gate 2 như "chặt nhất thắng".
  * 3) Dùng `EXISTS` trên `standard_access_grants` (KHÔNG `JOIN`) để tránh nhân dòng làm sai
  *    `COUNT(*)` khi một tài khoản vừa có grant theo `standard_id` vừa có grant theo `base_key`.
  */
@@ -293,20 +299,60 @@ export async function grantStandardAccess(
     }
   }
 
-  const inserted = await db.query<StandardAccessGrantRow>(
-    `INSERT INTO standard_access_grants (
-       user_id, standard_id, standard_base_key, granted_by, expires_at, note
-     ) VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING *`,
-    [
-      input.userId,
-      standardId,
-      standardBaseKey,
-      input.grantedBy ?? null,
-      expiresAtIso,
-      input.note?.trim() || null
-    ]
+  // Cấp lại sau khi hết hạn: partial unique index chỉ bao `revoked_at IS NULL`
+  // nên grant hết hạn nhưng chưa revoke vẫn chặn INSERT mới bằng lỗi PG thô
+  // (23505). Kiểm tra trước: grant đang hiệu lực -> lỗi rõ nghĩa; grant hết
+  // hạn -> thu hồi hàng cũ rồi cấp mới. Khối try/catch 23505 dưới đây là lưới
+  // an toàn cho trường hợp hai lần cấp chạy song song.
+  const existing = await db.query<{ id: string; expires_at: Date | null }>(
+    `SELECT id, expires_at FROM standard_access_grants
+      WHERE user_id = $1
+        AND standard_id IS NOT DISTINCT FROM $2
+        AND standard_base_key IS NOT DISTINCT FROM $3
+        AND revoked_at IS NULL
+      ORDER BY granted_at DESC
+      LIMIT 1`,
+    [input.userId, standardId, standardBaseKey]
   );
+  const old = existing.rows[0];
+  if (old && (old.expires_at === null || new Date(old.expires_at).getTime() > now.getTime())) {
+    throw new Error(
+      'Đã có quyền truy cập đang hiệu lực cho tài khoản này với tiêu chuẩn/nhóm này. Thu hồi quyền cũ trước khi cấp lại.'
+    );
+  }
+  if (old) {
+    await db.query(
+      `UPDATE standard_access_grants
+          SET revoked_at = now(), revoked_by = $2
+        WHERE id = $1 AND revoked_at IS NULL`,
+      [old.id, input.grantedBy ?? null]
+    );
+  }
+
+  let inserted;
+  try {
+    inserted = await db.query<StandardAccessGrantRow>(
+      `INSERT INTO standard_access_grants (
+         user_id, standard_id, standard_base_key, granted_by, expires_at, note
+       ) VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING *`,
+      [
+        input.userId,
+        standardId,
+        standardBaseKey,
+        input.grantedBy ?? null,
+        expiresAtIso,
+        input.note?.trim() || null
+      ]
+    );
+  } catch (err) {
+    if ((err as { code?: unknown })?.code === '23505') {
+      throw new Error(
+        'Đã có quyền truy cập đang hiệu lực cho tài khoản này với tiêu chuẩn/nhóm này. Thu hồi quyền cũ trước khi cấp lại.'
+      );
+    }
+    throw err;
+  }
   return inserted.rows[0];
 }
 
