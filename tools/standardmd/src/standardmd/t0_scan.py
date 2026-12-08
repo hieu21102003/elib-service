@@ -119,16 +119,37 @@ def scan_pdf_directory(input_dir: Path) -> list[ScannedFile]:
     ]
 
 
+_PROSE_REF_LINE_RE = re.compile(
+    r"\b(?:replaces|replaced\s+by|references|supersedes|superseded\s+by|thay\s+thế|viện\s+dẫn|tham\s+khảo)\b",
+    re.IGNORECASE,
+)
+
+
 def _extract_codes_from_text(text: str, source: str, page_index: int | None) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    header_keys: set[str] = set()
+    if page_index == 1:
+        for ln in lines[:4]:
+            if len(ln) <= 60 and not _PROSE_REF_LINE_RE.search(ln):
+                for m_hdr in RE_STANDARD_CODE.finditer(ln):
+                    header_keys.add(_raw_code_compare_key(m_hdr.group(1)))
+
     for m in RE_STANDARD_CODE.finditer(text):
         raw = re.sub(r"\s+", " ", m.group(1)).strip()
         key = _raw_code_compare_key(raw)
         if key in seen_keys:
             continue
         seen_keys.add(key)
-        conf = 0.85 if source == "filename" else (0.9 if page_index == 1 else 0.65)
+        if source == "filename":
+            conf = 0.88
+        elif page_index == 1 and key in header_keys:
+            conf = 0.96
+        elif page_index == 1:
+            conf = 0.70
+        else:
+            conf = 0.65
         candidates.append(
             {
                 "value_raw": raw,
@@ -152,12 +173,13 @@ def _extract_years_from_text(
         y = _year_from_code(c["value_raw"])
         if y is not None and y not in seen:
             seen.add(y)
+            base_conf = float(c.get("confidence") or 0.7)
             years.append(
                 {
                     "value": y,
                     "source": source,
                     "page_index": page_index,
-                    "confidence": 0.92 if source == "first_pages" else 0.88,
+                    "confidence": round(min(0.96, base_conf), 2),
                 }
             )
     if not years:
@@ -170,7 +192,7 @@ def _extract_years_from_text(
                         "value": y,
                         "source": source,
                         "page_index": page_index,
-                        "confidence": 0.55,
+                        "confidence": 0.86 if source == "filename" else 0.55,
                     }
                 )
     return years
@@ -288,14 +310,20 @@ def extract_t0_metadata(
         if len(bases) > 1:
             ambiguity_reasons.append("multiple_competing_codes_on_page_1")
 
-    if fn_codes and page1_codes:
+    top_p1_codes = (
+        [c for c in page1_codes if c["confidence"] == max(x["confidence"] for x in page1_codes)]
+        if page1_codes
+        else []
+    )
+    if fn_codes and top_p1_codes:
         fn_base = _raw_code_compare_key(_strip_trailing_year(fn_codes[0]["value_raw"]))
-        p1_bases = {_raw_code_compare_key(_strip_trailing_year(c["value_raw"])) for c in page1_codes}
+        p1_bases = {_raw_code_compare_key(_strip_trailing_year(c["value_raw"])) for c in top_p1_codes}
         if fn_base and fn_base not in p1_bases:
             ambiguity_reasons.append("filename_first_page_code_conflict")
 
     fn_year_vals = {y["value"] for y in fn_years if y["confidence"] >= 0.8}
-    p1_year_vals = {y["value"] for y in page_years if y["page_index"] == 1 and y["confidence"] >= 0.8}
+    p1_high_years = [y for y in page_years if y["page_index"] == 1 and y["confidence"] >= 0.9]
+    p1_year_vals = {y["value"] for y in p1_high_years}
     if fn_year_vals and p1_year_vals and fn_year_vals.isdisjoint(p1_year_vals):
         ambiguity_reasons.append("filename_first_page_year_conflict")
 
@@ -311,8 +339,8 @@ def extract_t0_metadata(
     )
     selected_code_raw: str | None = None
     if not has_code_conflict:
-        if page1_codes:
-            selected_code_raw = page1_codes[0]["value_raw"]
+        if top_p1_codes:
+            selected_code_raw = top_p1_codes[0]["value_raw"]
         elif fn_codes:
             selected_code_raw = fn_codes[0]["value_raw"]
         elif page_codes:
@@ -320,12 +348,12 @@ def extract_t0_metadata(
 
     selected_year: int | None = None
     if "filename_first_page_year_conflict" not in ambiguity_reasons:
-        if p1_year_vals:
+        if selected_code_raw is not None and _year_from_code(selected_code_raw) is not None:
+            selected_year = _year_from_code(selected_code_raw)
+        elif p1_year_vals:
             selected_year = sorted(p1_year_vals)[0]
         elif fn_year_vals:
             selected_year = sorted(fn_year_vals)[0]
-        elif selected_code_raw is not None:
-            selected_year = _year_from_code(selected_code_raw)
 
     if selected_year is None:
         ambiguity_reasons.append("missing_year_candidate")
