@@ -34,7 +34,10 @@ describe('Migration 009–012 Legal RAG — kiểm tra cấu trúc tĩnh', () =>
     expect(sqlFiles).toContain('010_legal_amendments.sql');
     expect(sqlFiles).toContain('011_legal_huong_dan.sql');
     expect(sqlFiles).toContain('012_legal_chat_feedback.sql');
-    expect(sqlFiles.at(-1)).toBe('012_legal_chat_feedback.sql');
+    expect(sqlFiles.indexOf('008_pdf_toc.sql')).toBeLessThan(sqlFiles.indexOf('009_legal_rag.sql'));
+    expect(sqlFiles.indexOf('009_legal_rag.sql')).toBeLessThan(sqlFiles.indexOf('010_legal_amendments.sql'));
+    expect(sqlFiles.indexOf('010_legal_amendments.sql')).toBeLessThan(sqlFiles.indexOf('011_legal_huong_dan.sql'));
+    expect(sqlFiles.indexOf('011_legal_huong_dan.sql')).toBeLessThan(sqlFiles.indexOf('012_legal_chat_feedback.sql'));
     expect(sqlFiles.some((f) => f.includes('.down.'))).toBe(false);
   });
 

@@ -34,7 +34,9 @@
 // - un-normalizable codes are skipped + logged, never fail the batch.
 
 import type pg from 'pg';
+import type { CurrentUser } from '../auth/session.js';
 import { withTransaction } from '../db.js';
+import { visibleStandardContentsWhere, type DistributionScope } from './access.js';
 import { parseStandardCode } from './code-parser.js';
 import { lightNormalizeCode, type LightNormalized } from './light-normalize.js';
 
@@ -104,6 +106,15 @@ export interface StandardRow {
   last_verified_at: Date | null;
   created_at: Date;
   updated_at: Date;
+  distribution_scope?: DistributionScope;
+  status_source?: string | null;
+  status_verified_at?: Date | null;
+}
+
+export interface StandardLookupOptions {
+  user?: CurrentUser | null;
+  enforceAccess?: boolean;
+  excludeStub?: boolean;
 }
 
 interface StandardFields {
@@ -863,6 +874,7 @@ export interface LookupRelation {
    */
   other_normalized_code: string | null;
   other_code_display: string | null;
+  other_detail_level?: DetailLevel | null;
 }
 
 export interface LookupResult {
@@ -898,7 +910,8 @@ export async function listStandardRelations(
     `SELECT 'outgoing' AS direction, r.type, r.to_code_raw, r.to_norm, r.to_base_key,
             r.to_id, r.from_id, r.source,
             t.normalized_code AS other_normalized_code,
-            t.code_display AS other_code_display
+            t.code_display AS other_code_display,
+            t.detail_level AS other_detail_level
        FROM standard_relations r
        LEFT JOIN standards t ON t.id = r.to_id
       WHERE r.from_id = $1
@@ -906,13 +919,50 @@ export async function listStandardRelations(
      SELECT 'incoming' AS direction, r.type, r.to_code_raw, r.to_norm, r.to_base_key,
             r.to_id, r.from_id, r.source,
             f.normalized_code AS other_normalized_code,
-            f.code_display AS other_code_display
+            f.code_display AS other_code_display,
+            f.detail_level AS other_detail_level
        FROM standard_relations r
        JOIN standards f ON f.id = r.from_id
       WHERE r.to_id = $1`,
     [standardId]
   );
   return res.rows;
+}
+
+/**
+ * Lọc relations của một lookup đã lọc quyền (A2): chỉ giữ cạnh mà đầu kia
+ * người gọi cũng được phép xem nội dung. Nếu không lọc, external được grant
+ * trên A sẽ biết mã của B qua `relations`/`replaces`/`replacedBy` dù B là
+ * `internal_only` và không có grant.
+ * - Cạnh chưa nối (`to_id` NULL, chỉ có `to_code_raw` từ nội dung của chính
+ *   tiêu chuẩn nguồn mà người gọi đã xem được) được giữ nguyên.
+ * - Cạnh nối tới tiêu chuẩn stub cũng bị lọc vì cổng quyền loại stub khỏi
+ *   truy xuất nội dung theo mặc định.
+ */
+export async function filterRelationsByAccess(
+  db: Queryable,
+  user: CurrentUser | null,
+  relations: LookupRelation[],
+  options: StandardLookupOptions = {}
+): Promise<LookupRelation[]> {
+  const otherIds = new Set<string>();
+  for (const r of relations) {
+    const otherId = r.direction === 'outgoing' ? r.to_id : r.from_id;
+    if (otherId !== null) otherIds.add(otherId);
+  }
+  if (otherIds.size === 0) return relations;
+  const access = visibleStandardContentsWhere(user, 2, 's', {
+    excludeStub: options.excludeStub ?? true
+  });
+  const res = await db.query<{ id: string }>(
+    `SELECT s.id FROM standards s WHERE s.id = ANY($1) AND ${access.sql}`,
+    [[...otherIds], ...access.params]
+  );
+  const allowed = new Set(res.rows.map((row) => row.id));
+  return relations.filter((r) => {
+    const otherId = r.direction === 'outgoing' ? r.to_id : r.from_id;
+    return otherId === null || allowed.has(otherId);
+  });
 }
 
 /**
@@ -929,48 +979,99 @@ export async function listStandardRelations(
  */
 export async function lookupByCode(
   pool: pg.Pool,
-  query: string
+  query: string,
+  options?: StandardLookupOptions
 ): Promise<LookupResult | null> {
   const light = lightNormalizeCode(query);
+  const enforceAccess = options?.enforceAccess === true;
+  const accessOpts = { excludeStub: options?.excludeStub ?? true };
   let rows: StandardRow[] = [];
   if (light !== null && light.normalized_code !== null && light.base_key !== null) {
     if (light.year !== null) {
-      const exact = await pool.query<StandardRow>(
-        'SELECT * FROM standards WHERE normalized_code = $1 OR code_key_raw = $1',
-        [light.normalized_code]
-      );
-      rows = exact.rows;
-      if (rows.length === 0) {
-        const prefix = await pool.query<StandardRow>(
-          `SELECT * FROM standards WHERE normalized_code LIKE $1 ESCAPE '\\' ${EDITION_ORDER}`,
-          [`${escapeLike(light.normalized_code)}%`]
+      if (enforceAccess) {
+        const access = visibleStandardContentsWhere(options?.user ?? null, 2, 's', accessOpts);
+        const exact = await pool.query<StandardRow>(
+          `SELECT s.* FROM standards s WHERE (s.normalized_code = $1 OR s.code_key_raw = $1) AND ${access.sql}`,
+          [light.normalized_code, ...access.params]
         );
-        rows = prefix.rows;
+        rows = exact.rows;
+        if (rows.length === 0) {
+          const prefix = await pool.query<StandardRow>(
+            `SELECT s.* FROM standards s WHERE s.normalized_code LIKE $1 ESCAPE '\\' AND ${access.sql} ${EDITION_ORDER}`,
+            [`${escapeLike(light.normalized_code)}%`, ...access.params]
+          );
+          rows = prefix.rows;
+        }
+      } else {
+        const exact = await pool.query<StandardRow>(
+          'SELECT * FROM standards WHERE normalized_code = $1 OR code_key_raw = $1',
+          [light.normalized_code]
+        );
+        rows = exact.rows;
+        if (rows.length === 0) {
+          const prefix = await pool.query<StandardRow>(
+            `SELECT * FROM standards WHERE normalized_code LIKE $1 ESCAPE '\\' ${EDITION_ORDER}`,
+            [`${escapeLike(light.normalized_code)}%`]
+          );
+          rows = prefix.rows;
+        }
       }
     } else {
-      const byBase = await pool.query<StandardRow>(
-        `SELECT * FROM standards WHERE base_key = $1 OR code_key_raw = $2 ${EDITION_ORDER}`,
-        [light.base_key, light.normalized_code]
-      );
-      rows = byBase.rows;
-      if (rows.length === 0) {
-        const prefix = await pool.query<StandardRow>(
-          `SELECT * FROM standards WHERE normalized_code LIKE $1 ESCAPE '\\' ${EDITION_ORDER}`,
-          [`${escapeLike(light.normalized_code)}%`]
+      if (enforceAccess) {
+        const accessBase = visibleStandardContentsWhere(options?.user ?? null, 3, 's', accessOpts);
+        const byBase = await pool.query<StandardRow>(
+          `SELECT s.* FROM standards s WHERE (s.base_key = $1 OR s.code_key_raw = $2) AND ${accessBase.sql} ${EDITION_ORDER}`,
+          [light.base_key, light.normalized_code, ...accessBase.params]
         );
-        rows = prefix.rows;
+        rows = byBase.rows;
+        if (rows.length === 0) {
+          const accessPrefix = visibleStandardContentsWhere(options?.user ?? null, 2, 's', accessOpts);
+          const prefix = await pool.query<StandardRow>(
+            `SELECT s.* FROM standards s WHERE s.normalized_code LIKE $1 ESCAPE '\\' AND ${accessPrefix.sql} ${EDITION_ORDER}`,
+            [`${escapeLike(light.normalized_code)}%`, ...accessPrefix.params]
+          );
+          rows = prefix.rows;
+        }
+      } else {
+        const byBase = await pool.query<StandardRow>(
+          `SELECT * FROM standards WHERE base_key = $1 OR code_key_raw = $2 ${EDITION_ORDER}`,
+          [light.base_key, light.normalized_code]
+        );
+        rows = byBase.rows;
+        if (rows.length === 0) {
+          const prefix = await pool.query<StandardRow>(
+            `SELECT * FROM standards WHERE normalized_code LIKE $1 ESCAPE '\\' ${EDITION_ORDER}`,
+            [`${escapeLike(light.normalized_code)}%`]
+          );
+          rows = prefix.rows;
+        }
       }
     }
   }
   if (rows.length === 0) {
-    const byTitle = await pool.query<StandardRow>(
-      `SELECT * FROM standards
-        WHERE f_unaccent(lower(COALESCE(title_vi, ''))) LIKE '%' || f_unaccent(lower($1)) || '%'
-           OR f_unaccent(lower(COALESCE(title_en, ''))) LIKE '%' || f_unaccent(lower($1)) || '%'
-        ${EDITION_ORDER} LIMIT 10`,
-      [query.trim()]
-    );
-    rows = byTitle.rows;
+    if (enforceAccess) {
+      const accessTitle = visibleStandardContentsWhere(options?.user ?? null, 2, 's', accessOpts);
+      const byTitle = await pool.query<StandardRow>(
+        `SELECT s.* FROM standards s
+          WHERE (
+            f_unaccent(lower(COALESCE(s.title_vi, ''))) LIKE '%' || f_unaccent(lower($1)) || '%'
+            OR f_unaccent(lower(COALESCE(s.title_en, ''))) LIKE '%' || f_unaccent(lower($1)) || '%'
+          )
+            AND ${accessTitle.sql}
+          ${EDITION_ORDER} LIMIT 10`,
+        [query.trim(), ...accessTitle.params]
+      );
+      rows = byTitle.rows;
+    } else {
+      const byTitle = await pool.query<StandardRow>(
+        `SELECT * FROM standards
+          WHERE f_unaccent(lower(COALESCE(title_vi, ''))) LIKE '%' || f_unaccent(lower($1)) || '%'
+             OR f_unaccent(lower(COALESCE(title_en, ''))) LIKE '%' || f_unaccent(lower($1)) || '%'
+          ${EDITION_ORDER} LIMIT 10`,
+        [query.trim()]
+      );
+      rows = byTitle.rows;
+    }
   }
   const standard = rows[0];
   if (!standard) return null;
@@ -978,7 +1079,13 @@ export async function lookupByCode(
     'SELECT source, detail_url, fetched_at FROM standard_sources WHERE standard_id = $1 ORDER BY fetched_at DESC',
     [standard.id]
   );
-  const relations = await listStandardRelations(pool, standard.id);
+  let relations = await listStandardRelations(pool, standard.id);
+  // Lookup đã lọc quyền (A2): relations chỉ được trả về khi đầu kia
+  // của cạnh cũng nằm trong quyền xem của người gọi — nếu không,
+  // `replaces`/`replacedBy` sẽ lộ mã tiêu chuẩn ngoài quyền.
+  if (enforceAccess) {
+    relations = await filterRelationsByAccess(pool, options?.user ?? null, relations, accessOpts);
+  }
   // Convenience derivations: replacement edges are stored one-direction
   // only ("B replaces A"), so `replacedBy` is read off the INCOMING
   // 'replaces' edge. Codes prefer code_display (as upstream writes
@@ -1010,7 +1117,8 @@ export async function lookupByCode(
 export async function findStandardByCode(
   db: Queryable,
   codeRaw: string,
-  yearField?: number | null
+  yearField?: number | null,
+  options?: StandardLookupOptions
 ): Promise<StandardRow | null> {
   const light = lightNormalizeCode(codeRaw, yearField ?? null);
   if (light === null || light.normalized_code === null) return null;
@@ -1022,6 +1130,20 @@ export async function findStandardByCode(
   if (dashYear && !light.normalized_code.includes(':')) {
     candidates.push(`${light.normalized_code.slice(0, dashYear.index)}:${dashYear[1]}`);
   }
+  if (options?.enforceAccess) {
+    const access = visibleStandardContentsWhere(options.user ?? null, 3, 's', {
+      excludeStub: options.excludeStub ?? true
+    });
+    const res = await db.query<StandardRow>(
+      `SELECT s.* FROM standards s
+        WHERE (s.normalized_code = ANY($1) OR s.code_key_raw = ANY($1))
+          AND ${access.sql}
+        ORDER BY (s.normalized_code = $2) DESC, (s.normalized_code = ANY($1)) DESC
+        LIMIT 1`,
+      [candidates, light.normalized_code, ...access.params]
+    );
+    return res.rows[0] ?? null;
+  }
   const res = await db.query<StandardRow>(
     `SELECT * FROM standards
       WHERE normalized_code = ANY($1) OR code_key_raw = ANY($1)
@@ -1030,6 +1152,25 @@ export async function findStandardByCode(
     [candidates, light.normalized_code]
   );
   return res.rows[0] ?? null;
+}
+
+/** Tra một tiêu chuẩn theo mã, có áp dụng lọc quyền xem nội dung (A2). */
+export async function findAccessibleStandardByCode(
+  db: Queryable,
+  user: CurrentUser | null,
+  codeRaw: string,
+  yearField?: number | null
+): Promise<StandardRow | null> {
+  return findStandardByCode(db, codeRaw, yearField, { user, enforceAccess: true });
+}
+
+/** Tra cứu đầy đủ tiêu chuẩn + phiên bản + quan hệ, có áp dụng lọc quyền xem nội dung (A2). */
+export async function lookupAccessibleStandardByCode(
+  pool: pg.Pool,
+  user: CurrentUser | null,
+  query: string
+): Promise<LookupResult | null> {
+  return lookupByCode(pool, query, { user, enforceAccess: true });
 }
 
 export interface UploadStandardMeta {
