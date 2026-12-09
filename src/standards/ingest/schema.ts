@@ -5,7 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 
 export const SUPPORTED_SCHEMA_VERSION = '1.0.0';
-export const DEFAULT_PIPELINE_VERSION = 'std-b-0.2.0';
+export const DEFAULT_PIPELINE_VERSION = 'std-b-0.3.0';
 
 const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
 const StageNameSchema = z.enum(['T0', 'T1', 'T2', 'T3', 'T4', 'T5']);
@@ -170,19 +170,30 @@ export const T2Schema = z.object({
 });
 export type T2Artifact = z.infer<typeof T2Schema>;
 
-export const T3SectionSchema = z.object({
-  section_key: z.string().min(1),
-  parent_section_key: z.string().min(1).nullable(),
-  clause_no: z.string().nullable(),
-  title: z.string().min(1),
-  heading_path: z.string().min(1),
-  section_role: z.enum(['main', 'annex', 'commentary', 'foreword', 'other']),
-  pdf_page_start: z.number().int().min(1).nullable(),
-  pdf_page_end: z.number().int().min(1).nullable(),
-  printed_page_start: z.string().nullable(),
-  printed_page_end: z.string().nullable(),
-  position: z.number().int().min(0)
-});
+export const T3SectionSchema = z
+  .object({
+    section_key: z.string().min(1),
+    parent_section_key: z.string().min(1).nullable(),
+    clause_no: z.string().nullable(),
+    title: z.string(),
+    heading_path: z.string().min(1),
+    section_role: z.enum(['main', 'annex', 'commentary', 'foreword', 'other']),
+    pdf_page_start: z.number().int().min(1).nullable(),
+    pdf_page_end: z.number().int().min(1).nullable(),
+    printed_page_start: z.string().nullable(),
+    printed_page_end: z.string().nullable(),
+    position: z.number().int().min(0),
+    is_synthetic: z.boolean().optional().default(false)
+  })
+  .superRefine((sec, ctx) => {
+    if (!sec.is_synthetic && sec.title.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['title'],
+        message: 'Non-synthetic sections must have a non-empty title'
+      });
+    }
+  });
 
 export const T3CitationSchema = z.object({
   document_order: z.number().int().min(0),

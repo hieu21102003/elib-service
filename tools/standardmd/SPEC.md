@@ -57,7 +57,7 @@
 | Trường | Kiểu | Mô tả |
 | --- | --- | --- |
 | `schema_version` | `string` | Hiện tại `"1.0.0"` |
-| `pipeline_version` | `string` | Mặc định `"std-b-0.2.0"` |
+| `pipeline_version` | `string` | Mặc định `"std-b-0.3.0"` |
 | `file_sha256` | `string (64 hex)` | SHA-256 của file PDF nguồn |
 | `source_filename` | `string` | Đường dẫn tương đối / tên file trong thư mục đầu vào |
 | `file_size_bytes` | `integer >= 1` | Kích thước file PDF |
@@ -97,7 +97,7 @@
 
 ### 4.5. `t3-structure.json` — Cây mục lục & viện dẫn
 
-- `sections[]`: `{ section_key, parent_section_key, clause_no, title, heading_path, section_role ("main" | "annex" | "commentary" | "foreword" | "other"), pdf_page_start, pdf_page_end, printed_page_start, printed_page_end, position }`
+- `sections[]`: `{ section_key, parent_section_key, clause_no, title, heading_path, section_role ("main" | "annex" | "commentary" | "foreword" | "other"), pdf_page_start, pdf_page_end, printed_page_start, printed_page_end, position, is_synthetic? }` (`is_synthetic: true` khi mục cha bị thiếu tiêu đề trong PDF và được tạo tổng hợp từ mục con)
 - `toc_reconciliation`: `{ has_printed_toc, toc_page_indices[], matched_count, missing_in_body[], unmatched_in_toc[] }`
 - `citations[]`: `{ document_order (0-based), source_section_key, source_pdf_page, target_code_raw, citation_type ("normative" | "informative" | "inline"), context_snippet }`
 
