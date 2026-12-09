@@ -226,6 +226,37 @@ const RE_ANNEX_SUBCLAUSE_REF =
 const RE_CLAUSE_REF =
   /(?:^|[^\p{L}\p{N}])(?:mục|muc|điều|dieu|điều\s*khoản|dieu\s*khoan|clause|section)\s+(\d+(?:\.\d+){0,4})(?=$|[^\p{L}\p{N}])/iu;
 
+/** Các chủ đề khác: câu hỏi nhắc "phạm vi áp dụng" nhưng hỏi chính về chúng thì không shortcut về mục 1. */
+const RE_SCOPE_OTHER_TOPIC =
+  /\b(yeu cau|thu nghiem|quy trinh|thong so|chi tieu|bang|cong thuc|phan loai|dinh nghia|thuat ngu|vat lieu|kich thuoc|do ben|an toan)\b/;
+
+/**
+ * Nhận diện ý hỏi phạm vi áp dụng (mục 1) khi câu hỏi không viết rõ "mục 1":
+ * - "Phạm vi áp dụng của TCVN … là gì/gồm những gì?"
+ * - "TCVN … quy định phạm vi áp dụng đối với loại … nào?"
+ * - "TCVN … áp dụng cho hệ thống … nào?" (không có cụm "phạm vi")
+ * Chỉ nhận khi phạm vi là ý hỏi chính: có cụm "pham vi ap dung" mà không kèm
+ * chủ đề kỹ thuật khác, hoặc dạng hỏi "áp dụng cho/đối với … nào".
+ */
+export function detectStandardScopeIntent(question: string): boolean {
+  const q = normalizeUnaccent(question.normalize('NFC')).toLowerCase();
+  if (/\bpham vi ap dung\b/.test(q)) {
+    return !RE_SCOPE_OTHER_TOPIC.test(q);
+  }
+  return /\bap dung (cho|doi voi)\b[^?.!]{0,80}\bnao\b/.test(q) && !RE_SCOPE_OTHER_TOPIC.test(q);
+}
+
+/** Số mã tiêu chuẩn phân biệt được nêu trong câu hỏi (>1 = câu so sánh nhiều tiêu chuẩn). */
+function countDistinctStandardCodes(question: string): number {
+  const matches = question.normalize('NFC').match(RE_STD_CODE_IN_QUESTION) ?? [];
+  const codes = new Set<string>();
+  for (const cand of matches) {
+    const norm = lightNormalizeCode(cand);
+    if (norm?.normalized_code) codes.add(norm.normalized_code);
+  }
+  return codes.size;
+}
+
 /**
  * Tách tham chiếu trực tiếp tới mã tiêu chuẩn + mục/điều/phụ lục trong câu hỏi.
  */
@@ -325,13 +356,22 @@ async function getStandardDfStats(
   const docFreq = new Map<string, number>();
 
   if (totalChunks > 0) {
-    // ts_stat nhận chuỗi SQL tĩnh nên chỉ dùng khi không cần bind ngoài; nếu có tham số, đọc qua tsvECTOR aggregate an toàn.
+    // DF phải tính trên đúng tập chunk active + visible như mẫu số totalChunks.
+    // Trước đây ts_stat quét mọi pipeline_version rồi chia cho số chunk active
+    // nên tỷ lệ DF vượt 1 và gần như mọi từ nội dung bị loại khỏi FTS query.
+    // unnest(tsv).lexeme cho mỗi lexeme đúng 1 lần/chunk; kết quả cache theo TTL.
     const statRes = await pool.query<{ word: string; ndoc: string | number }>(
-      `SELECT word, ndoc::int AS ndoc
-         FROM ts_stat(
-           'SELECT tsv FROM standard_chunks WHERE tsv IS NOT NULL'
-         )
-        LIMIT 2000`
+      `SELECT lexeme AS word, count(*)::int AS ndoc
+         FROM (
+           SELECT (unnest(c.tsv)).lexeme AS lexeme
+             FROM standard_chunks c
+             JOIN standards s ON s.id = c.standard_id
+            WHERE ${vis.sql}
+              AND ${activeStandardChunksConditionSql('s', 'c')}
+              AND c.tsv IS NOT NULL
+         ) df
+        GROUP BY lexeme`,
+      vis.params
     ).catch(() => ({ rows: [] as Array<{ word: string; ndoc: string | number }> }));
     for (const row of statRes.rows) {
       docFreq.set(row.word, Number(row.ndoc));
@@ -471,6 +511,8 @@ export async function retrieveStandards(
   let directResult: StandardDirectRefResult = { matched: false };
   const directRows: RawStandardChunkRow[] = [];
   let clarificationStandards: ClarificationStandardOption[] | undefined;
+  // Mã khớp duy nhất (và câu hỏi không nêu thêm mã khác để so sánh) -> lọc hybrid về tiêu chuẩn đó.
+  let singleStandardId: string | undefined;
 
   if (parsedRef.codeMatched && parsedRef.normalizedCode && parsedRef.baseKey) {
     const matchedStandards = [...visibleMeta.values()].filter((m) => {
@@ -538,9 +580,21 @@ export async function retrieveStandards(
       };
     }
 
-    if (matchedStandards.length === 1 && parsedRef.clause) {
+    if (matchedStandards.length === 1 && countDistinctStandardCodes(question) <= 1) {
+      singleStandardId = matchedStandards[0].row.id;
+    }
+
+    // Ý hỏi phạm vi áp dụng không viết "mục 1" vẫn shortcut về clause 1;
+    // clause suy luận này không tồn tại thì fallback hybrid, không báo reference_not_found.
+    const inferredScopeClause =
+      !parsedRef.clause && singleStandardId && detectStandardScopeIntent(question)
+        ? '1'
+        : undefined;
+    const effectiveClause = parsedRef.clause ?? inferredScopeClause;
+
+    if (matchedStandards.length === 1 && effectiveClause) {
       const targetStd = matchedStandards[0];
-      const clauseUpper = parsedRef.clause.toUpperCase();
+      const clauseUpper = effectiveClause.toUpperCase();
 
       const directRes = await opts.pool.query<RawStandardChunkRow>(
         `SELECT c.id AS chunk_id, c.standard_id, s.normalized_code, s.base_key, s.code_display,
@@ -567,10 +621,13 @@ export async function retrieveStandards(
           matched: true,
           standard_code: targetStd.row.code_display,
           normalized_code: targetStd.row.normalized_code,
-          clause: parsedRef.clause,
-          roleHint: parsedRef.roleHint,
+          clause: effectiveClause,
+          roleHint: parsedRef.roleHint ?? (inferredScopeClause ? 'main' : undefined),
           exists: true
         };
+      } else if (inferredScopeClause) {
+        // Clause 1 suy luận từ ý hỏi phạm vi nhưng tiêu chuẩn không có mục 1:
+        // không kết luận reference_not_found, để hybrid (đã lọc theo tiêu chuẩn) xử lý.
       } else {
         // Kiểm tra thêm các clause hiện có của tiêu chuẩn nếu người dùng hỏi mục cụ thể không tồn tại
         const secListRes = await opts.pool.query<{ clause_no: string | null }>(
@@ -656,9 +713,16 @@ export async function retrieveStandards(
       WHERE ${vis.sql}
         AND ${activeCond}
         AND e.embedding_model_id = $4
+        ${singleStandardId ? 'AND s.id = $7::uuid' : ''}
       ORDER BY e.embedding <=> $5::vector ASC, c.position ASC
       LIMIT $6`,
-    [...vis.params, opts.embedder.model, vecLiteral, STANDARDS_CANDIDATE_LIMIT]
+    [
+      ...vis.params,
+      opts.embedder.model,
+      vecLiteral,
+      STANDARDS_CANDIDATE_LIMIT,
+      ...(singleStandardId ? [singleStandardId] : [])
+    ]
   );
   const vectorMs = Date.now() - tVec0;
   const vectorRows = vecRes.rows;
@@ -695,9 +759,16 @@ export async function retrieveStandards(
         WHERE ${vis.sql}
           AND ${activeCond}
           AND c.tsv @@ to_tsquery('simple', $4)
+          ${singleStandardId ? 'AND s.id = $7::uuid' : ''}
         ORDER BY score DESC, c.position ASC
         LIMIT $6`,
-      [...vis.params, ftsQuery, ftsRankNorm, STANDARDS_CANDIDATE_LIMIT]
+      [
+        ...vis.params,
+        ftsQuery,
+        ftsRankNorm,
+        STANDARDS_CANDIDATE_LIMIT,
+        ...(singleStandardId ? [singleStandardId] : [])
+      ]
     );
     ftsRows = ftsRes.rows;
   }
@@ -818,7 +889,8 @@ export async function retrieveStandards(
     if (seenKeys.has(key)) continue;
     const tok = Math.max(0, Number(row.token_count ?? 0));
     if (selected.length >= maxChunks) break;
-    if (selected.length > 0 && tokenSum + tok > maxContextTokens) break;
+    // Chunk dài tràn ngân sách thì bỏ qua, vẫn xét chunk nhỏ xếp sau (không break).
+    if (selected.length > 0 && tokenSum + tok > maxContextTokens) continue;
     const fromHybrid = hybridMap.get(key);
     selected.push(
       toChunk(
@@ -844,7 +916,8 @@ export async function retrieveStandards(
     if (seenKeys.has(key)) continue;
     const tok = Math.max(0, Number(entry.row.token_count ?? 0));
     if (selected.length >= maxChunks) break;
-    if (selected.length > 0 && tokenSum + tok > maxContextTokens) break;
+    // Chunk dài tràn ngân sách thì bỏ qua, vẫn xét chunk nhỏ xếp sau (không break).
+    if (selected.length > 0 && tokenSum + tok > maxContextTokens) continue;
     selected.push(
       toChunk(
         entry.row,

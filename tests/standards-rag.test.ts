@@ -32,7 +32,11 @@ import {
   parseStandardsChatConfig,
   verifyStandardCitations
 } from '../src/standards/rag/chat.js';
-import { retrieveStandards } from '../src/standards/rag/retrieve.js';
+import {
+  clearStandardDfCache,
+  detectStandardScopeIntent,
+  retrieveStandards
+} from '../src/standards/rag/retrieve.js';
 import { listActivePipelineVersions } from '../src/standards/rag/pipeline-version.js';
 
 const ADMIN_ID = '22222222-2222-4222-8222-222222222222';
@@ -496,6 +500,7 @@ class StandardsRagFakePool {
       const model = String(params[3]);
       const qVec = parseVectorLiteral(String(params[4]));
       const limit = Number(params[5] ?? 30);
+      const onlyStdId = s.includes('s.id = $7::uuid') ? String(params[6]) : null;
       const scored = this.embeddings
         .filter((e) => e.embedding_model_id === model)
         .map((e) => {
@@ -503,6 +508,7 @@ class StandardsRagFakePool {
           if (!c) return null;
           const std = this.standards.find((x) => x.id === c.standard_id);
           if (!std || !this.isStdAccessible(std, params)) return null;
+          if (onlyStdId && std.id !== onlyStdId) return null;
           if (this.resolveActiveVersion(std.id) !== c.pipeline_version) return null;
           const sec = this.sections.find((sc) => sc.id === c.section_id);
           const sim = cosineSimilarity(e.embedding, qVec);
@@ -522,8 +528,25 @@ class StandardsRagFakePool {
       return { rows: [{ total: cnt }], rowCount: 1 };
     }
 
-    if (s.startsWith('SELECT word, ndoc::int AS ndoc FROM ts_stat')) {
-      return { rows: [], rowCount: 0 };
+    if (s.startsWith('SELECT lexeme AS word, count(*)::int AS ndoc')) {
+      // DF chỉ trên chunk active + visible, khớp mẫu số totalChunks.
+      const df = new Map<string, number>();
+      for (const c of this.chunks) {
+        const std = this.standards.find((x) => x.id === c.standard_id);
+        if (!std || !this.isStdAccessible(std, params)) continue;
+        if (this.resolveActiveVersion(std.id) !== c.pipeline_version) continue;
+        const words = new Set(
+          `${c.heading_path}\n${c.content}`
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .split(/[^a-z0-9]+/)
+            .filter(Boolean)
+        );
+        for (const w of words) df.set(w, (df.get(w) ?? 0) + 1);
+      }
+      const rows = [...df.entries()].map(([word, ndoc]) => ({ word, ndoc }));
+      return { rows, rowCount: rows.length };
     }
 
     if (s.includes('c.tsv @@ to_tsquery')) {
@@ -532,10 +555,12 @@ class StandardsRagFakePool {
         .map((t) => t.trim())
         .filter(Boolean);
       const limit = Number(params[5] ?? 30);
+      const onlyStdId = s.includes('s.id = $7::uuid') ? String(params[6]) : null;
       const matches = this.chunks
         .map((c) => {
           const std = this.standards.find((x) => x.id === c.standard_id);
           if (!std || !this.isStdAccessible(std, params)) return null;
+          if (onlyStdId && std.id !== onlyStdId) return null;
           if (this.resolveActiveVersion(std.id) !== c.pipeline_version) return null;
           const sec = this.sections.find((sc) => sc.id === c.section_id);
           const hay = `${c.heading_path}\n${c.content}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -1283,5 +1308,150 @@ describe('Bộ câu hỏi vàng Standards RAG v1 & Eval Harness', () => {
     expect(summary.citationAccuracy).toBe(1);
     expect(summary.correctRefusalRate).toBe(1);
     expect(summary.falseRefusalRate).toBe(0);
+  });
+});
+
+describe('Standards RAG — sửa retrieval scope (filter 1 tiêu chuẩn, scope intent, DF, continue)', () => {
+  it('detectStandardScopeIntent: nhận ý hỏi phạm vi, không cướp câu hỏi chủ đề khác', () => {
+    expect(detectStandardScopeIntent('Phạm vi áp dụng của tiêu chuẩn TCVN 14575:2025 là gì?')).toBe(true);
+    expect(detectStandardScopeIntent('Pham vi ap dung cua TCVN 14575:2025 la gi?')).toBe(true);
+    expect(detectStandardScopeIntent('TCVN 14577:2025 quy định phạm vi áp dụng đối với loại thiết bị nào?')).toBe(true);
+    expect(detectStandardScopeIntent('TCVN 14563:2025 áp dụng cho hệ thống nào?')).toBe(true);
+    // Nhắc phạm vi nhưng hỏi chính về yêu cầu/thử nghiệm -> không shortcut
+    expect(
+      detectStandardScopeIntent('Trong phạm vi áp dụng của TCVN 14575:2025, yêu cầu độ bền tĩnh là gì?')
+    ).toBe(false);
+    expect(detectStandardScopeIntent('TCVN 14575:2025 áp dụng cho cửa sổ, quy trình thử nghiệm gồm bước nào?')).toBe(false);
+    expect(detectStandardScopeIntent('Độ bền tĩnh của cửa sổ theo TCVN 14575:2025 là bao nhiêu?')).toBe(false);
+  });
+
+  async function setupTwoStandards() {
+    const db = new StandardsRagFakePool();
+    const embedder = new DeterministicFakeEmbedder(DEFAULT_STANDARDS_EMBED_DIM, 'gemini-embedding-001');
+    const user = makeUser('viewer', INT_ID, 'internal');
+    const stdA = db.addStandard({ normalized_code: 'TCVN14575:2025', base_key: 'TCVN14575', code_display: 'TCVN 14575:2025' });
+    const stdB = db.addStandard({ normalized_code: 'TCVN14577:2025', base_key: 'TCVN14577', code_display: 'TCVN 14577:2025' });
+    const scopeA = db.addSectionAndChunk({
+      standardId: stdA.id, pipelineVersion: 'std-b-0.9.0', clauseNo: '1',
+      sectionTitle: 'Phạm vi áp dụng', headingPath: '1 Phạm vi áp dụng',
+      chunkKey: 'a-1', content: 'Áp dụng cho cửa sổ bên thân xe.', pdfPageStart: 5
+    }).chunk;
+    const reqA = db.addSectionAndChunk({
+      standardId: stdA.id, pipelineVersion: 'std-b-0.9.0', clauseNo: '4.2',
+      sectionTitle: 'Độ bền', headingPath: '4.2 Độ bền',
+      chunkKey: 'a-42', content: 'Độ bền tĩnh của cửa sổ kính.', pdfPageStart: 12
+    }).chunk;
+    const reqB = db.addSectionAndChunk({
+      standardId: stdB.id, pipelineVersion: 'std-b-0.9.0', clauseNo: '4.2',
+      sectionTitle: 'Độ bền', headingPath: '4.2 Độ bền',
+      chunkKey: 'b-42', content: 'Độ bền tĩnh của cửa sổ kính.', pdfPageStart: 12
+    }).chunk;
+    for (const s of [stdA, stdB]) {
+      db.activePipelines.set(s.id, { standard_id: s.id, pipeline_version: 'std-b-0.9.0', job_id: null });
+    }
+    for (const c of [scopeA, reqA, reqB]) {
+      const vec = (await embedder.embedDocuments([c.content]))[0];
+      db.embeddings.push({
+        chunk_id: c.id, embedding_model_id: 'gemini-embedding-001',
+        embedding_dim: DEFAULT_STANDARDS_EMBED_DIM, embedding: vec,
+        embed_text_sha256: computeEmbedTextSha256(buildStandardChunkEmbedText(c.heading_path, c.content))
+      });
+    }
+    clearStandardDfCache();
+    return { db, embedder, user, stdA, stdB, scopeA };
+  }
+
+  it('mã khớp duy nhất -> hybrid chỉ lấy chunk của tiêu chuẩn đó; nêu 2 mã -> không lọc', async () => {
+    const { db, embedder, user } = await setupTwoStandards();
+    const single = await retrieveStandards('Độ bền tĩnh của cửa sổ kính theo TCVN 14575:2025 thế nào?', {
+      pool: db.asPool(), embedder, user
+    });
+    expect(single.chunks.length).toBeGreaterThan(0);
+    expect(single.chunks.every((c) => c.normalized_code === 'TCVN14575:2025')).toBe(true);
+
+    const compare = await retrieveStandards(
+      'So sánh độ bền tĩnh của cửa sổ kính giữa TCVN 14575:2025 và TCVN 14577:2025?',
+      { pool: db.asPool(), embedder, user }
+    );
+    expect(new Set(compare.chunks.map((c) => c.normalized_code))).toEqual(
+      new Set(['TCVN14575:2025', 'TCVN14577:2025'])
+    );
+  });
+
+  it('hỏi phạm vi không viết mục 1 -> direct clause 1; thiếu clause 1 -> fallback hybrid', async () => {
+    const { db, embedder, user, scopeA } = await setupTwoStandards();
+    const res = await retrieveStandards('Phạm vi áp dụng của tiêu chuẩn TCVN 14575:2025 là gì?', {
+      pool: db.asPool(), embedder, user
+    });
+    expect(res.direct).toMatchObject({ matched: true, clause: '1', exists: true });
+    expect(res.chunks[0].chunk_key).toBe(scopeA.chunk_key);
+    expect(res.chunks[0].source).toBe('direct');
+
+    // Tiêu chuẩn B không có clause 1: không kết luận reference_not_found
+    const resB = await retrieveStandards('Phạm vi áp dụng của TCVN 14577:2025 là gì?', {
+      pool: db.asPool(), embedder, user
+    });
+    expect(resB.signals.status).toBe('ok');
+    expect(resB.chunks.every((c) => c.normalized_code === 'TCVN14577:2025')).toBe(true);
+  });
+
+  it('chunk tràn ngân sách token bị bỏ qua, chunk nhỏ xếp sau vẫn được chọn (continue)', async () => {
+    const db = new StandardsRagFakePool();
+    const embedder = new DeterministicFakeEmbedder(DEFAULT_STANDARDS_EMBED_DIM, 'gemini-embedding-001');
+    const user = makeUser('viewer', INT_ID, 'internal');
+    const std = db.addStandard({ normalized_code: 'TCVN14575:2025', base_key: 'TCVN14575', code_display: 'TCVN 14575:2025' });
+    db.activePipelines.set(std.id, { standard_id: std.id, pipeline_version: 'std-b-0.9.0', job_id: null });
+    const mk = (clause: string, key: string, tok: number, pos: number) => {
+      const c = db.addSectionAndChunk({
+        standardId: std.id, pipelineVersion: 'std-b-0.9.0', clauseNo: clause,
+        sectionTitle: 'Yêu cầu', headingPath: `${clause} Yêu cầu`,
+        chunkKey: key, content: `Nội dung ${key}.`, pdfPageStart: 10, position: pos
+      }).chunk;
+      c.token_count = tok;
+      return c;
+    };
+    mk('4.1', 'big-1', 500, 1);
+    mk('4.2', 'big-2', 500, 2);
+    mk('4.3', 'small-3', 50, 3);
+    clearStandardDfCache();
+    const res = await retrieveStandards('Mục 4 của TCVN 14575:2025 quy định gì?', {
+      pool: db.asPool(), embedder, user, maxContextTokens: 600, maxChunks: 8
+    });
+    expect(res.chunks.map((c) => c.chunk_key)).toEqual(['big-1', 'small-3']);
+  });
+
+  it('DF chỉ tính chunk active+visible: từ phổ biến ở pipeline cũ không bị loại khỏi FTS', async () => {
+    const db = new StandardsRagFakePool();
+    const embedder = new DeterministicFakeEmbedder(DEFAULT_STANDARDS_EMBED_DIM, 'gemini-embedding-001');
+    const user = makeUser('viewer', INT_ID, 'internal');
+    const std = db.addStandard({ normalized_code: 'TCVN14575:2025', base_key: 'TCVN14575', code_display: 'TCVN 14575:2025' });
+    db.activePipelines.set(std.id, { standard_id: std.id, pipeline_version: 'std-b-0.9.0', job_id: null });
+    db.addSectionAndChunk({
+      standardId: std.id, pipelineVersion: 'std-b-0.9.0', clauseNo: '4.2',
+      sectionTitle: 'Cửa sổ', headingPath: '4.2 Cửa sổ', chunkKey: 'act-1',
+      content: 'cuaso dac biet ben than xe', pdfPageStart: 12
+    });
+    db.addSectionAndChunk({
+      standardId: std.id, pipelineVersion: 'std-b-0.9.0', clauseNo: '4.3',
+      sectionTitle: 'Khác', headingPath: '4.3 Khác', chunkKey: 'act-2',
+      content: 'noi dung khac han', pdfPageStart: 13
+    });
+    for (let i = 0; i < 10; i++) {
+      db.addSectionAndChunk({
+        standardId: std.id, pipelineVersion: 'std-b-0.2.0', clauseNo: '4.2',
+        sectionTitle: 'Cửa sổ', headingPath: '4.2 Cửa sổ', chunkKey: `old-${i}`,
+        content: 'cuaso dac biet ban cu', pdfPageStart: 12
+      });
+    }
+    clearStandardDfCache();
+    const res = await retrieveStandards('cuaso dac biet', {
+      pool: db.asPool(), embedder, user, explain: true
+    });
+    expect(res.explain?.totalChunksInScope).toBe(2);
+    expect(res.signals.ftsTokensUsed).toContain('cuaso');
+    const dfSql = db.sqlHistory.find((q) => q.includes('unnest(c.tsv)'));
+    expect(dfSql).toBeTruthy();
+    expect(dfSql).not.toContain('ts_stat');
+    expect(dfSql).not.toContain('LIMIT 2000');
   });
 });
