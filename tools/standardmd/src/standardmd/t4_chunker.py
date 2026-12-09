@@ -9,7 +9,9 @@ from typing import Any
 from standardmd import SCHEMA_VERSION
 
 MAX_ESTIMATED_TOKENS = 2040
-TOKEN_ESTIMATION_RULE = "ceil((len(heading_path) + 1 + len(content)) / 3.5)"
+TOKEN_CHARS_PER_TOKEN = 2.2
+TOKEN_SAFETY_MARGIN = 1.1
+TOKEN_ESTIMATION_RULE = "ceil(((len(heading_path) + 1 + len(content)) / 2.2) * 1.1)"
 
 _SUBITEM_RE = re.compile(r"^(?:[a-zđ]\)|\-|\u2022|\d+\))\s+", re.IGNORECASE)
 _CONDITION_LEAD_RE = re.compile(
@@ -19,9 +21,9 @@ _CONDITION_LEAD_RE = re.compile(
 
 
 def estimate_tokens(heading_path: str, content: str) -> int:
-    """Estimate token count consistently using ceil(chars / 3.5) on `heading_path + content`."""
+    """Estimate token count conservatively using ceil((chars / 2.2) * 1.1) on `heading_path + content`."""
     total_chars = len(heading_path) + (1 if heading_path else 0) + len(content)
-    return math.ceil(total_chars / 3.5)
+    return math.ceil((total_chars / TOKEN_CHARS_PER_TOKEN) * TOKEN_SAFETY_MARGIN)
 
 
 def _split_oversized_paragraphs(

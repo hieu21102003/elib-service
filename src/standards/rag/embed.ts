@@ -228,7 +228,7 @@ export async function embedStandardChunks(
     const estTok =
       typeof row.token_count === 'number' && row.token_count > 0
         ? row.token_count
-        : Math.ceil(embedText.length / 3.5);
+        : Math.ceil((embedText.length / 2.2) * 1.1);
     if (estTok > embedder.maxTokens) {
       throw new ChunkTokenLimitError(row.chunk_key, estTok, embedder.maxTokens);
     }

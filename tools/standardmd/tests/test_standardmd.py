@@ -811,5 +811,46 @@ def test_c0_annex_prose_not_heading_multiline_fold_and_diagram_font_ignored() ->
     assert sec_a["title"] == "Phụ lục A (quy định) – Quy trình tính toán động năng"
 
 
+def test_conservative_token_estimator_splits_mid_size_paragraphs_before_embed_limit() -> None:
+    # 4500 ký tự vượt giới hạn 2040 token theo hệ số 2.2 (+10% biên an toàn -> 2250 token),
+    # nên đoạn văn nhiều đoạn ~4500 ký tự phải được tách nhỏ trước khi xuất T4.
+    assert estimate_tokens("1 Phạm vi", "x" * 4490) == 2250
+    paras = [f"Đoạn thử nghiệm số {i}: " + ("nội dung kỹ thuật " * 50) for i in range(6)]
+    t2 = {
+        "schema_version": "1.0.0",
+        "pages": [
+            {
+                "pdf_page_index": 1,
+                "printed_page_label": "1",
+                "width": 595,
+                "height": 842,
+                "is_two_column": False,
+                "body_lines": [
+                    _make_line(0, "4 Yêu cầu chung", bold=True, size=12.0),
+                    *[
+                        {
+                            **_make_line(idx + 1, p, bold=False, size=10.5),
+                            "bbox": [50.0, float(100 + idx * 40), 500.0, float(115 + idx * 40)],
+                        }
+                        for idx, p in enumerate(paras)
+                    ],
+                ],
+                "removed_headers_footers": [],
+                "removed_watermarks": [],
+            }
+        ],
+        "tables": [],
+        "formulas": [],
+        "figures": [],
+    }
+    t1 = {"pages": [{"pdf_page_index": 1, "printed_page_label": "1"}]}
+    t3 = build_t3_structure(t2, t1)
+    t4 = build_t4_chunks(t2, t3)
+    assert t4["token_estimation_rule"] == "ceil(((len(heading_path) + 1 + len(content)) / 2.2) * 1.1)"
+    assert t4["chunk_count"] >= 2
+    assert all(ch["token_count"] <= MAX_ESTIMATED_TOKENS for ch in t4["chunks"])
+
+
+
 
 

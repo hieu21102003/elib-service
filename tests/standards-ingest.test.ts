@@ -263,7 +263,7 @@ function makeSyntheticBundle(
 
   const t4 = {
     schema_version: SUPPORTED_SCHEMA_VERSION as '1.0.0',
-    token_estimation_rule: 'ceil((len(heading_path) + 1 + len(content)) / 3.5)',
+    token_estimation_rule: 'ceil(((len(heading_path) + 1 + len(content)) / 2.2) * 1.1)',
     max_estimated_tokens: 2040,
     chunk_count: 2,
     chunks: [

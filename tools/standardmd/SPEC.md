@@ -57,7 +57,7 @@
 | Trường | Kiểu | Mô tả |
 | --- | --- | --- |
 | `schema_version` | `string` | Hiện tại `"1.0.0"` |
-| `pipeline_version` | `string` | Mặc định `"std-b-0.4.0"` |
+| `pipeline_version` | `string` | Mặc định `"std-b-0.5.0"` |
 | `file_sha256` | `string (64 hex)` | SHA-256 của file PDF nguồn |
 | `source_filename` | `string` | Đường dẫn tương đối / tên file trong thư mục đầu vào |
 | `file_size_bytes` | `integer >= 1` | Kích thước file PDF |
@@ -103,7 +103,7 @@
 
 ### 4.6. `t4-chunks.json` — Cắt chunk
 
-- `token_estimation_rule`: `"ceil((len(heading_path) + 1 + len(content)) / 3.5)"`
+- `token_estimation_rule`: `"ceil(((len(heading_path) + 1 + len(content)) / 2.2) * 1.1)"`
 - `max_estimated_tokens`: `2040`
 - `chunks[]`: `{ chunk_key, section_key, position, chunk_type ("text" | "table" | "formula" | "figure_caption"), section_role, heading_path, content, token_count, pdf_page_start, pdf_page_end, printed_page_label, bbox, extraction_confidence, flags[], artifact_key }`
 
