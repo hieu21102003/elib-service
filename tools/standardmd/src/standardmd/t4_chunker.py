@@ -19,6 +19,9 @@ _CONDITION_LEAD_RE = re.compile(
     r"^(?:Khi\b|Nếu\b|Trong trường hợp\b|Trừ khi\b|Với điều kiện\b|Where\b|If\b|Unless\b|Provided that\b|When\b)",
     re.IGNORECASE,
 )
+_TERM_ITEM_RE = re.compile(
+    r"^(?:[1-9]\d*|[A-Z])(?:\.\d+){1,4}(?:$|\s+(?!(?:mm|cm|m|km|kg|g|mg|s|ms|min|h|Hz|kHz|MHz|kN|N|Pa|kPa|MPa|GPa|V|kV|A|mA|W|kW|J|kJ|K|dB|°C|%|lần|ngày|giờ|phút|giây)\b)[A-ZÀ-ỸĐ])"
+)
 
 
 def estimate_tokens(heading_path: str, content: str) -> int:
@@ -256,7 +259,7 @@ def build_t4_chunks(t2_data: dict[str, Any], t3_data: dict[str, Any]) -> dict[st
         sec_key = sec["section_key"] if sec else None
         role = sec["section_role"] if sec else "other"
 
-        # Ghép các dòng thành đoạn theo khoảng cách hoặc sub-item (a), b), -)
+        # Ghép các dòng thành đoạn theo khoảng cách, sub-item (a), b), -) hoặc mục thuật ngữ đánh số (3.4, 3.10)
         paragraphs: list[str] = []
         curr_para: list[str] = []
         prev_bottom: float | None = None
@@ -266,7 +269,12 @@ def build_t4_chunks(t2_data: dict[str, Any], t3_data: dict[str, Any]) -> dict[st
             if not txt:
                 continue
             gap = (ln["bbox"][1] - prev_bottom) if (prev_bottom is not None and prev_page == p_idx) else 0.0
-            if curr_para and (_SUBITEM_RE.match(txt) or _CONDITION_LEAD_RE.match(txt) or gap > 12.0):
+            if curr_para and (
+                _SUBITEM_RE.match(txt)
+                or _CONDITION_LEAD_RE.match(txt)
+                or _TERM_ITEM_RE.match(txt)
+                or gap > 12.0
+            ):
                 paragraphs.append(" ".join(curr_para))
                 curr_para = [txt]
             else:

@@ -965,6 +965,116 @@ def test_oversized_multipage_tables_split_by_rows_preserving_header_order_and_pa
         assert "CHÚ THÍCH: Kiểm tra đủ chú thích ở mảnh cuối." in tbl_chunks[-1]["content"]
 
 
+def test_terms_section_splits_on_numbered_term_boundaries_across_pages() -> None:
+    """Mục 3 Thuật ngữ và định nghĩa trải dài nhiều trang với khoảng cách dòng hẹp (10.5pt < 12pt)
+    phải tách đoạn tại ranh giới thuật ngữ 3.1..3.19, không tách nhầm các số đo như 3.5 mm hay 3.10 MPa.
+    """
+    raw_entries: list[tuple[int, str]] = []
+    for idx in range(1, 19):
+        page = 6 + (idx - 1) // 5  # phân bổ qua các trang 6..9
+        raw_entries.append((page, f"3.{idx}"))
+        raw_entries.append((page, f"Thuật ngữ kỹ thuật số {idx} (technical term {idx})"))
+        if idx == 5:
+            raw_entries.append((page, "Định nghĩa tổng hợp cho thuật ngữ kiểm thử có chiều dày tối thiểu"))
+            raw_entries.append((page, "3.5 mm theo yêu cầu thiết kế chung và độ bền cơ học."))
+        elif idx == 10:
+            raw_entries.append((page, "Áp suất thử nghiệm duy trì ổn định trong buồng kín đạt mức"))
+            raw_entries.append((page, "3.10 MPa khi đo ở điều kiện nhiệt độ tiêu chuẩn."))
+        else:
+            raw_entries.append(
+                (
+                    page,
+                    f"Định nghĩa chi tiết của thuật ngữ số {idx} mô tả phạm vi áp dụng kỹ thuật, phương pháp thử nghiệm và điều kiện đo chuẩn xác trên mẫu.",
+                )
+            )
+
+    raw_entries.append((9, "3.19 Thuật ngữ có tiêu đề cùng dòng"))
+    raw_entries.append((9, "Nội dung giải thích tiếp theo cho thuật ngữ thứ mười chín."))
+
+    pages_dict: dict[int, list[dict[str, Any]]] = {p: [] for p in range(6, 10)}
+    y_by_page: dict[int, float] = {p: 100.0 for p in range(6, 10)}
+
+    def add_line(page: int, text: str, bold: bool = False, size: float = 10.5) -> None:
+        idx_on_page = len(pages_dict[page])
+        y0 = y_by_page[page]
+        ln = {
+            **_make_line(idx_on_page, text, bold=bold, size=size),
+            "bbox": [50.0, y0, 520.0, y0 + 11.0],
+        }
+        pages_dict[page].append(ln)
+        y_by_page[page] = y0 + 21.5  # gap = 10.5pt (< 12.0pt)
+
+    add_line(6, "3 Thuật ngữ và định nghĩa", bold=True, size=12.0)
+    for page, text in raw_entries:
+        add_line(page, text, bold=False, size=10.5)
+
+    pages_meta = [
+        {
+            "pdf_page_index": p,
+            "printed_page_label": str(p),
+            "width": 595,
+            "height": 842,
+            "is_two_column": False,
+            "body_lines": pages_dict[p],
+            "removed_headers_footers": [],
+            "removed_watermarks": [],
+        }
+        for p in range(6, 10)
+    ]
+
+    sec_obj = {
+        "section_key": "main:3#3",
+        "parent_section_key": None,
+        "clause_no": "3",
+        "title": "Thuật ngữ và định nghĩa",
+        "heading_path": "3 Thuật ngữ và định nghĩa",
+        "section_role": "main",
+        "pdf_page_start": 6,
+        "pdf_page_end": 9,
+        "printed_page_start": "6",
+        "printed_page_end": "9",
+        "position": 0,
+        "is_synthetic": False,
+    }
+    line_map = []
+    for p in range(6, 10):
+        for ln in pages_dict[p]:
+            is_h = p == 6 and ln["line_index"] == 0
+            line_map.append(
+                {
+                    "pdf_page_index": p,
+                    "line_index": ln["line_index"],
+                    "section_key": "main:3#3",
+                    "is_heading": is_h,
+                }
+            )
+
+    t2_fake = {"schema_version": "1.0.0", "pages": pages_meta, "tables": [], "formulas": [], "figures": []}
+    t3_fake = {"sections": [sec_obj], "toc_reconciliation": {"toc_page_indices": []}, "line_section_map": line_map}
+
+    t4 = build_t4_chunks(t2_fake, t3_fake)
+    text_chunks = [c for c in t4["chunks"] if c["chunk_type"] == "text"]
+    assert len(text_chunks) >= 2
+    for ch in text_chunks:
+        assert ch["token_count"] <= MAX_ESTIMATED_TOKENS
+        assert "exceeds_token_limit" not in ch["flags"]
+        assert "indivisible_oversized_unit" not in ch["flags"]
+
+    merged = "\n".join(ch["content"] for ch in text_chunks)
+    last_pos = -1
+    for idx in range(1, 20):
+        marker = f"3.{idx}"
+        pos = merged.find(marker, last_pos + 1)
+        assert pos > last_pos, f"Missing or out-of-order marker {marker}"
+        last_pos = pos
+
+    assert "\n3.5 mm" not in merged
+    assert "tối thiểu 3.5 mm" in merged
+    assert "\n3.10 MPa" not in merged
+    assert "đạt mức 3.10 MPa" in merged
+
+
+
 
 
 
