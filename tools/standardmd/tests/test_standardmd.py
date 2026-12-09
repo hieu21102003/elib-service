@@ -747,4 +747,69 @@ def test_synthetic_letter_annex_parent_with_and_without_toc() -> None:
     assert t5_toc["gates"]["G4"]["metrics"]["orphan_section_count"] == 0
 
 
+def test_c0_annex_prose_not_heading_multiline_fold_and_diagram_font_ignored() -> None:
+    pages = [
+        {
+            "pdf_page_index": 1,
+            "printed_page_label": "43",
+            "width": 595,
+            "height": 842,
+            "is_two_column": False,
+            "body_lines": [
+                _make_line(0, "Phụ lục F", bold=True, size=12.0),
+                _make_line(1, "(Quy định)", bold=True, size=12.0),
+                _make_line(2, "Quy trình thử nghiệm độ bền lớp bịt kín mép", bold=True, size=12.0),
+                _make_line(3, "F.1 Mẫu thử", bold=True, size=11.0),
+                _make_line(4, "Thử nghiệm được tiến hành trên sáu mẫu theo quy định tại", bold=False, size=11.0),
+                _make_line(5, "Phụ lục F, và hai mẫu còn lại để dự phòng.", bold=False, size=11.0),
+                _make_line(6, "Phụ lục này áp dụng cho sản xuất hàng loạt.", bold=False, size=11.0),
+                _make_line(7, "F.2 Quy trình thử nghiệm", bold=True, size=11.0),
+                _make_line(8, "Đo điểm sương và tiến hành 72 chu kỳ thử nghiệm.", bold=False, size=11.0),
+                _make_line(9, "F.3 Thử nghiệm khả năng chịu ẩm", bold=True, size=11.0),
+                _make_line(10, "Đặt mẫu trong buồng khí hậu 42 ngày.", bold=False, size=11.0),
+            ],
+            "removed_headers_footers": [],
+            "removed_watermarks": [],
+        },
+        {
+            "pdf_page_index": 2,
+            "printed_page_label": "44",
+            "width": 595,
+            "height": 842,
+            "is_two_column": False,
+            "body_lines": [
+                _make_line(0, "Phụ lục A", bold=True, size=12.0),
+                _make_line(1, "(quy định)", bold=False, size=11.0),
+                _make_line(2, "Quy trình tính toán động năng", bold=True, size=12.0),
+                _make_line(3, "6.4 Đặc tính của từng loại", bold=True, size=7.5),
+                _make_line(4, "5.3.2 Tích phân theo thời gian", bold=True, size=7.5),
+                _make_line(5, "6.6 Các tính toán gia tốc hãm khác", bold=True, size=7.5),
+                _make_line(6, "Nội dung thuyết minh quy trình bằng cỡ chữ chuẩn 11pt.", bold=False, size=11.0),
+            ],
+            "removed_headers_footers": [],
+            "removed_watermarks": [],
+        },
+    ]
+
+    t3, _ = _evaluate_synthetic_t3(pages)
+    cnos = [s["clause_no"] for s in t3["sections"]]
+    assert "N" not in cnos
+    assert cnos.count("F") == 1
+    assert "6.4" not in cnos and "5.3.2" not in cnos and "6.6" not in cnos
+
+    sec_f = next(s for s in t3["sections"] if s["clause_no"] == "F")
+    assert sec_f["title"] == "Phụ lục F (Quy định) – Quy trình thử nghiệm độ bền lớp bịt kín mép"
+    for sub in ("F.1", "F.2", "F.3"):
+        s = next(x for x in t3["sections"] if x["clause_no"] == sub)
+        assert s["parent_section_key"] == sec_f["section_key"]
+        assert "và hai mẫu còn lại" not in s["heading_path"]
+        assert s["heading_path"].startswith(
+            "F Phụ lục F (Quy định) – Quy trình thử nghiệm độ bền lớp bịt kín mép > "
+        )
+
+    sec_a = next(s for s in t3["sections"] if s["clause_no"] == "A")
+    assert sec_a["title"] == "Phụ lục A (quy định) – Quy trình tính toán động năng"
+
+
+
 

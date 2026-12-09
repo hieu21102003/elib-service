@@ -11,10 +11,13 @@ from standardmd.t0_scan import RE_STANDARD_CODE
 
 RE_FOREWORD = re.compile(r"^(LỜI NÓI ĐẦU|FOREWORD|GIỚI THIỆU|INTRODUCTION)\b(.*)$", re.IGNORECASE)
 RE_ANNEX = re.compile(
-    r"^(?:PHỤ\s*LỤC|ANNEX)\s+([A-Z0-9]+)"
-    r"(?:\s*(?:\(([^)]*)\))?\s*(?:[:.\-–—]\s*(.*)|(.*))?)?$",
-    re.IGNORECASE,
+    r"^(?i:PHỤ\s*LỤC|ANNEX)\s+([A-Z]{1,2}|\d{1,2})"
+    r"(?=$|\s|\(|[:.\-–—])"
+    r"(?:\s*\(([^)]*)\))?"
+    r"(?:\s*[:.\-–—]\s*(.*)|\s+(.*))?$"
 )
+RE_ANNEX_PAREN_ONLY = re.compile(r"^\(([^)]{2,40})\)$")
+RE_NON_ANNEX_TITLE_LINE = re.compile(r"^(?:Hình|Bảng|Table|Figure|Chú thích|Note)\b", re.IGNORECASE)
 RE_COMMENTARY = re.compile(r"^(?:GIẢI THÍCH|COMMENTARY|THUYẾT MINH)\b(.*)$", re.IGNORECASE)
 RE_CLAUSE_WORD = re.compile(r"^(?:Điều|Clause|Section)\s+(\d+[a-z]?)(?:\s*[.:–—\-]\s*(.+))?$", re.IGNORECASE)
 RE_ANNEX_SUBCLAUSE = re.compile(r"^([A-Z]\.\d+(?:\.\d+){0,3})\s+([A-ZÀ-ỸĐA-Za-z].+)$")
@@ -62,11 +65,15 @@ def _classify_heading(
 ) -> dict[str, Any] | None:
     if ln.get("in_table") or ln.get("artifact_key"):
         return None
+    fsize = float(ln.get("font_size") or 0)
+    # Bỏ qua nhãn chữ nhỏ trong sơ đồ / chú thích đồ họa so với cỡ chữ thân bài
+    if fsize > 0 and fsize < median_size - 1.5:
+        return None
     text = re.sub(r"\s+", " ", ln["text"]).strip()
     if len(text) < 3 or len(text) > 160:
         return None
 
-    is_emphasized = bool(ln.get("is_bold")) or float(ln.get("font_size") or 0) >= median_size + 0.8
+    is_emphasized = bool(ln.get("is_bold")) or fsize >= median_size + 0.8
 
     m_fw = RE_FOREWORD.match(text)
     if m_fw and (is_emphasized or len(text) <= 45):
@@ -93,6 +100,12 @@ def _classify_heading(
         an_id = m_an.group(1).upper()
         paren_note = (m_an.group(2) or "").strip()
         title_tail = (m_an.group(3) or m_an.group(4) or "").strip()
+        if title_tail:
+            # Tránh nhận nhầm câu thân bài nhắc tới phụ lục ("Phụ lục F, và hai mẫu...") thành tiêu đề
+            if title_tail[0] in ",.;:" or title_tail[0].islower():
+                return None
+            if not is_emphasized and title_tail.endswith(".") and len(title_tail) > 30:
+                return None
         title = f"Phụ lục {an_id}"
         if paren_note:
             title += f" ({paren_note})"
@@ -104,6 +117,9 @@ def _classify_heading(
             "section_role": "annex",
             "level": 1,
             "annex_prefix": an_id,
+            "needs_annex_subtitle_fold": not paren_note and not title_tail,
+            "has_paren_note": bool(paren_note),
+            "has_title_tail": bool(title_tail),
         }
 
     m_cw = RE_CLAUSE_WORD.match(text)
@@ -232,8 +248,12 @@ def build_t3_structure(t2_data: dict[str, Any], t1_data: dict[str, Any]) -> dict
         if p_idx in toc_pages:
             continue
 
-        for ln in p.get("body_lines", []):
+        body_lines = p.get("body_lines", [])
+        skip_line_indices: set[int] = set()
+        for pos_in_page, ln in enumerate(body_lines):
             l_idx = int(ln["line_index"])
+            if l_idx in skip_line_indices:
+                continue
             heading = _classify_heading(ln, median_size, current_role, current_annex)
             if heading is not None:
                 level = int(heading["level"])
@@ -241,6 +261,46 @@ def build_t3_structure(t2_data: dict[str, Any], t1_data: dict[str, Any]) -> dict
                 cno = heading["clause_no"]
                 current_role = role
                 current_annex = heading["annex_prefix"]
+
+                # Nếu tiêu đề Phụ lục bị ngắt thành nhiều dòng ("Phụ lục F" / "(Quy định)" / "Tên phụ lục")
+                consumed_sub_indices: list[int] = []
+                if role == "annex" and (not heading.get("has_paren_note") or not heading.get("has_title_tail")):
+                    has_paren = bool(heading.get("has_paren_note"))
+                    has_tail = bool(heading.get("has_title_tail"))
+                    for offset in (1, 2):
+                        if pos_in_page + offset >= len(body_lines):
+                            break
+                        nxt = body_lines[pos_in_page + offset]
+                        if nxt.get("in_table") or nxt.get("artifact_key"):
+                            break
+                        nxt_fsize = float(nxt.get("font_size") or 0)
+                        if nxt_fsize > 0 and nxt_fsize < median_size - 0.5:
+                            break
+                        nxt_text = re.sub(r"\s+", " ", nxt["text"]).strip()
+                        if not nxt_text:
+                            continue
+                        if _classify_heading(nxt, median_size, "annex", cno) is not None:
+                            break
+                        if RE_NON_ANNEX_TITLE_LINE.match(nxt_text):
+                            break
+                        m_p = RE_ANNEX_PAREN_ONLY.match(nxt_text)
+                        if not has_paren and m_p:
+                            heading["title"] += f" ({m_p.group(1).strip()})"
+                            has_paren = True
+                            consumed_sub_indices.append(int(nxt["line_index"]))
+                            continue
+                        nxt_emph = bool(nxt.get("is_bold")) or nxt_fsize >= median_size + 0.8
+                        if (
+                            not has_tail
+                            and nxt_emph
+                            and 3 <= len(nxt_text) <= 140
+                            and not (nxt_text.endswith(".") and len(nxt_text) > 70)
+                        ):
+                            heading["title"] += f" – {nxt_text}"
+                            has_tail = True
+                            consumed_sub_indices.append(int(nxt["line_index"]))
+                            continue
+                        break
 
                 ancestors: list[str] = []
                 if cno and "." in str(cno):
@@ -255,7 +315,13 @@ def build_t3_structure(t2_data: dict[str, Any], t1_data: dict[str, Any]) -> dict
                         bool(ancestors)
                         and top["section_role"] == role
                         and top.get("clause_no") not in ancestors
-                        and not (role == "annex" and str(cno).split(".")[0].isdigit() and top["level"] == 1)
+                        and not (
+                            role == "annex"
+                            and str(cno).split(".")[0].isdigit()
+                            and top["level"] == 1
+                            and bool(top.get("clause_no"))
+                            and str(top["clause_no"]).isalpha()
+                        )
                     )
                     if top["level"] >= level or role_switch or mismatch_ancestor:
                         stack.pop()
@@ -323,6 +389,9 @@ def build_t3_structure(t2_data: dict[str, Any], t1_data: dict[str, Any]) -> dict
                 stack.append(sec)
                 active_section = sec
                 line_to_section[(p_idx, l_idx)] = (sec_key, True)
+                for sub_l_idx in consumed_sub_indices:
+                    skip_line_indices.add(sub_l_idx)
+                    line_to_section[(p_idx, sub_l_idx)] = (sec_key, True)
             elif active_section is not None:
                 _extend_stack_pages(p_idx, printed_lbl)
                 line_to_section[(p_idx, l_idx)] = (active_section["section_key"], False)
