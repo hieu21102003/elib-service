@@ -8,7 +8,7 @@ from typing import Any
 
 from standardmd import SCHEMA_VERSION
 
-THRESHOLDS_VERSION = "1.2.0"
+THRESHOLDS_VERSION = "1.3.0"
 
 DEFAULT_THRESHOLDS: dict[str, Any] = {
     "g2_min_text_coverage_ratio": 0.70,

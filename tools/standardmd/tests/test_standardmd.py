@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -814,7 +815,7 @@ def test_c0_annex_prose_not_heading_multiline_fold_and_diagram_font_ignored() ->
 def test_conservative_token_estimator_splits_mid_size_paragraphs_before_embed_limit() -> None:
     # 4500 ký tự vượt giới hạn 2040 token theo hệ số 2.2 (+10% biên an toàn -> 2250 token),
     # nên đoạn văn nhiều đoạn ~4500 ký tự phải được tách nhỏ trước khi xuất T4.
-    assert estimate_tokens("1 Phạm vi", "x" * 4490) == 2250
+    assert estimate_tokens("1 Phạm vi", "x" * 4490) == 2251
     paras = [f"Đoạn thử nghiệm số {i}: " + ("nội dung kỹ thuật " * 50) for i in range(6)]
     t2 = {
         "schema_version": "1.0.0",
@@ -846,9 +847,26 @@ def test_conservative_token_estimator_splits_mid_size_paragraphs_before_embed_li
     t1 = {"pages": [{"pdf_page_index": 1, "printed_page_label": "1"}]}
     t3 = build_t3_structure(t2, t1)
     t4 = build_t4_chunks(t2, t3)
-    assert t4["token_estimation_rule"] == "ceil(((len(heading_path) + 1 + len(content)) / 2.2) * 1.1)"
+    assert t4["token_estimation_rule"] == "ceil(1.1 * (alpha/2.2 + digits + symbols + 0.4*whitespace))"
     assert t4["chunk_count"] >= 2
     assert all(ch["token_count"] <= MAX_ESTIMATED_TOKENS for ch in t4["chunks"])
+
+
+def test_weighted_token_estimator_counts_dense_tables_heavier_than_prose() -> None:
+    """std-b-0.9.0: bảng dày chữ số/ký hiệu tokenize nặng hơn văn bản thường.
+
+    Ba chunk bảng pilot từng vỡ giới hạn embedding 2040 token thật
+    (2217/2071/2165) trong khi công thức chars/2.2 cũ ước lượng
+    2032/1655/1468; ước lượng có trọng số cho 2561/2375/2321.
+    """
+    dense_table = "| 1234,56 | 7890,12 | -3,45 |\n" * 80
+    old_estimate = math.ceil(len(dense_table) / 2.2 * 1.1)
+    assert old_estimate < 2040
+    assert estimate_tokens("", dense_table) > 2040
+
+    prose = "nội dung kỹ thuật " * 100
+    old_prose = math.ceil(len(prose) / 2.2 * 1.1)
+    assert estimate_tokens("", prose) < old_prose * 1.2
 
 
 def test_oversized_multipage_tables_split_by_rows_preserving_header_order_and_pages() -> None:

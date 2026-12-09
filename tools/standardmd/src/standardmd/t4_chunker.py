@@ -10,9 +10,12 @@ from standardmd import SCHEMA_VERSION
 from standardmd.t2_extract import _rows_to_markdown
 
 MAX_ESTIMATED_TOKENS = 1600
-TOKEN_CHARS_PER_TOKEN = 2.2
+TOKEN_ALPHA_CHARS_PER_TOKEN = 2.2
+TOKEN_DIGIT_WEIGHT = 1.0
+TOKEN_SYMBOL_WEIGHT = 1.0
+TOKEN_WHITESPACE_WEIGHT = 0.4
 TOKEN_SAFETY_MARGIN = 1.1
-TOKEN_ESTIMATION_RULE = "ceil(((len(heading_path) + 1 + len(content)) / 2.2) * 1.1)"
+TOKEN_ESTIMATION_RULE = "ceil(1.1 * (alpha/2.2 + digits + symbols + 0.4*whitespace))"
 
 _SUBITEM_RE = re.compile(r"^(?:[a-zđ]\)|\-|\u2022|\d+\))\s+", re.IGNORECASE)
 _CONDITION_LEAD_RE = re.compile(
@@ -25,9 +28,33 @@ _TERM_ITEM_RE = re.compile(
 
 
 def estimate_tokens(heading_path: str, content: str) -> int:
-    """Estimate token count conservatively using ceil((chars / 2.2) * 1.1) on `heading_path + content`."""
-    total_chars = len(heading_path) + (1 if heading_path else 0) + len(content)
-    return math.ceil((total_chars / TOKEN_CHARS_PER_TOKEN) * TOKEN_SAFETY_MARGIN)
+    """Weighted token estimate over `heading_path + content`.
+
+    Bảng dày chữ số/ký hiệu (kể cả dấu `|` markdown) tokenize nặng hơn hẳn
+    văn bản thường: ba chunk bảng pilot có token thật 2217/2071/2165 trong khi
+    công thức chars/2.2 cũ ước lượng 2032/1655/1468. Đếm có trọng số theo
+    loại ký tự (chữ cái /2.2, chữ số và ký hiệu 1.0/ký tự, khoảng trắng
+    0.4/ký tự, biên an toàn 1.1) cho ước lượng 2561/2375/2321 trên đúng ba
+    chunk đó — đều trên token thật — trong khi văn bản thường chỉ tăng ~5%.
+    """
+    text = f"{heading_path}\n{content}" if heading_path else content
+    alpha = digits = symbols = whitespace = 0
+    for ch in text:
+        if ch.isalpha():
+            alpha += 1
+        elif ch.isdigit():
+            digits += 1
+        elif ch.isspace():
+            whitespace += 1
+        else:
+            symbols += 1
+    weighted = (
+        alpha / TOKEN_ALPHA_CHARS_PER_TOKEN
+        + digits * TOKEN_DIGIT_WEIGHT
+        + symbols * TOKEN_SYMBOL_WEIGHT
+        + whitespace * TOKEN_WHITESPACE_WEIGHT
+    )
+    return math.ceil(weighted * TOKEN_SAFETY_MARGIN)
 
 
 def _split_oversized_paragraphs(

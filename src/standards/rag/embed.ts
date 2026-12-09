@@ -28,6 +28,27 @@ export function buildStandardChunkEmbedText(headingPath: string, content: string
   return `${hp}\n${body}`;
 }
 
+/**
+ * Ước lượng token có trọng số theo loại ký tự, mirror của
+ * `standardmd.t4_chunker.estimate_tokens` (std-b-0.9.0):
+ * ceil(1.1 * (alpha/2.2 + digits + symbols + 0.4*whitespace)).
+ * Bảng dày chữ số/ký hiệu tokenize nặng hơn văn bản thường nhiều
+ * (token thật 2217/2071/2165 so với ước lượng chars/2.2 cũ 2032/1655/1468).
+ */
+export function estimateStandardEmbedTokens(embedText: string): number {
+  let alpha = 0;
+  let digits = 0;
+  let symbols = 0;
+  let whitespace = 0;
+  for (const ch of embedText) {
+    if (/\p{L}/u.test(ch)) alpha += 1;
+    else if (/\p{N}/u.test(ch)) digits += 1;
+    else if (/\s/u.test(ch)) whitespace += 1;
+    else symbols += 1;
+  }
+  return Math.ceil(1.1 * (alpha / 2.2 + digits + symbols + 0.4 * whitespace));
+}
+
 export function computeEmbedTextSha256(embedText: string): string {
   return crypto.createHash('sha256').update(embedText, 'utf8').digest('hex');
 }
@@ -225,10 +246,12 @@ export async function embedStandardChunks(
       alreadyEmbeddedCount += 1;
       continue;
     }
-    const estTok =
-      typeof row.token_count === 'number' && row.token_count > 0
-        ? row.token_count
-        : Math.ceil((embedText.length / 2.2) * 1.1);
+    // Lấy max với ước lượng có trọng số để token_count cũ (công thức chars/2.2)
+    // không lọt qua giới hạn cứng của model ở chunk bảng dày số/ký hiệu.
+    const estTok = Math.max(
+      typeof row.token_count === 'number' && row.token_count > 0 ? row.token_count : 0,
+      estimateStandardEmbedTokens(embedText)
+    );
     if (estTok > embedder.maxTokens) {
       throw new ChunkTokenLimitError(row.chunk_key, estTok, embedder.maxTokens);
     }

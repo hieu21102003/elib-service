@@ -22,7 +22,8 @@ import {
   computeEmbedTextSha256,
   createStandardsGeminiEmbedderFromEnv,
   DEFAULT_STANDARDS_EMBED_DIM,
-  embedStandardChunks
+  embedStandardChunks,
+  estimateStandardEmbedTokens
 } from '../src/standards/rag/embed.js';
 import {
   buildStandardsContextPrompt,
@@ -582,6 +583,21 @@ class StandardsRagFakePool {
     return this as unknown as pg.Pool;
   }
 }
+
+describe('Ước lượng token có trọng số (std-b-0.9.0)', () => {
+  it('bảng dày chữ số/ký hiệu ước lượng nặng hơn hẳn công thức chars/2.2 cũ', () => {
+    const denseTable = '| 1234,56 | 7890,12 | -3,45 |\n'.repeat(80);
+    const oldEstimate = Math.ceil((denseTable.length / 2.2) * 1.1);
+    expect(oldEstimate).toBeLessThan(2040);
+    expect(estimateStandardEmbedTokens(denseTable)).toBeGreaterThan(2040);
+  });
+
+  it('văn bản thường không bị ước lượng quá tay', () => {
+    const prose = 'nội dung kỹ thuật '.repeat(100);
+    const oldEstimate = Math.ceil((prose.length / 2.2) * 1.1);
+    expect(estimateStandardEmbedTokens(prose)).toBeLessThan(oldEstimate * 1.2);
+  });
+});
 
 describe('Standards RAG Stage C — chính sách pipeline_version & idempotent embedding', () => {
   it('chỉ chọn đúng 1 pipeline_version hiệu lực (ưu tiên standard_active_pipelines, fallback job mới nhất)', async () => {
