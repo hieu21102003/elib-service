@@ -602,6 +602,25 @@ export async function ingestStandardJob(
       );
     }
 
+    // 6. Cập nhật phiên bản pipeline đang hiệu lực (chặng C — khi bảng đã có từ migration 014)
+    const activePipeReg = await client.query<{ tbl: string | null }>(
+      'SELECT to_regclass($1) AS tbl',
+      ['public.standard_active_pipelines']
+    );
+    if (activePipeReg.rows[0]?.tbl) {
+      await client.query(
+        `INSERT INTO standard_active_pipelines (
+           standard_id, pipeline_version, job_id, activated_at, activated_by
+         ) VALUES ($1, $2, $3, now(), 'ingest')
+         ON CONFLICT (standard_id) DO UPDATE
+           SET pipeline_version = EXCLUDED.pipeline_version,
+               job_id = EXCLUDED.job_id,
+               activated_at = EXCLUDED.activated_at,
+               activated_by = EXCLUDED.activated_by`,
+        [finalStandardId, manifest.pipeline_version, jobId]
+      );
+    }
+
     return {
       fileSha256: manifest.file_sha256,
       pipelineVersion: manifest.pipeline_version,
