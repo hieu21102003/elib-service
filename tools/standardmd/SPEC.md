@@ -46,7 +46,7 @@
 - **`section_key`**: Khóa ổn định theo cấu trúc cây và vị trí thứ tự đọc, không phụ thuộc đường dẫn file hay thứ tự quét thư mục. Ví dụ: `main:4.1.5#3`, `annex:A.1#12`, `foreword:0#0`.
 - **`chunk_key`**: Khóa ổn định theo `section_key`, loại chunk và vị trí (ví dụ: `c:0001:main:4.1.5#3:text`).
 - **`artifact_key`**: Khóa ổn định theo loại, trang PDF bắt đầu và thứ tự trên trang/tài liệu (ví dụ: `table:p2:0`, `formula:p5:1`).
-- **`token_count`**: Ước lượng nhất quán bằng công thức `ceil(((len(heading_path) + 1 + len(content)) / 2.2) * 1.1)`. Đây là chỉ số ước lượng (không phải tokenizer thực), dùng cho giới hạn mềm chunker `1800` token ước lượng nhằm giữ biên an toàn dưới giới hạn cứng `2040` token thực tế lúc embedding.
+- **`token_count`**: Ước lượng nhất quán bằng công thức `ceil(((len(heading_path) + 1 + len(content)) / 2.2) * 1.1)`. Đây là chỉ số ước lượng (không phải tokenizer thực), dùng cho giới hạn mềm chunker `1600` token ước lượng nhằm giữ biên an toàn dưới giới hạn cứng `2040` token thực tế lúc embedding.
 
 ---
 
@@ -57,7 +57,7 @@
 | Trường | Kiểu | Mô tả |
 | --- | --- | --- |
 | `schema_version` | `string` | Hiện tại `"1.0.0"` |
-| `pipeline_version` | `string` | Mặc định `"std-b-0.7.0"` |
+| `pipeline_version` | `string` | Mặc định `"std-b-0.8.0"` |
 | `file_sha256` | `string (64 hex)` | SHA-256 của file PDF nguồn |
 | `source_filename` | `string` | Đường dẫn tương đối / tên file trong thư mục đầu vào |
 | `file_size_bytes` | `integer >= 1` | Kích thước file PDF |
@@ -104,12 +104,12 @@
 ### 4.6. `t4-chunks.json` — Cắt chunk
 
 - `token_estimation_rule`: `"ceil(((len(heading_path) + 1 + len(content)) / 2.2) * 1.1)"`
-- `max_estimated_tokens`: `1800`
+- `max_estimated_tokens`: `1600`
 - `chunks[]`: `{ chunk_key, section_key, position, chunk_type ("text" | "table" | "formula" | "figure_caption"), section_role, heading_path, content, token_count, pdf_page_start, pdf_page_end, printed_page_label, bbox, extraction_confidence, flags[], artifact_key }`
 
 ### 4.7. `t5-quality.json` — Cổng chất lượng G1–G7
 
-- `thresholds_version`: `"1.1.0"`
+- `thresholds_version`: `"1.2.0"`
 - `thresholds`: map ngưỡng đã dùng
 - `gates`: `{ G1..G7 }` — mỗi cổng có `{ gate, status ("pass" | "warn" | "fail"), metrics, thresholds, reasons[] }`
 - `decision`: `"auto_ingest" | "needs_review" | "reject"`
