@@ -424,3 +424,76 @@ def test_t0_conflict_g4_clause_gap_and_repeated_headers_removed(tmp_path: Path) 
         assert all("REPEATED HEADER TCVN 9143" not in ln["text"] for ln in page["body_lines"])
         assert any("REPEATED HEADER TCVN 9143" in hf["text"] for hf in page["removed_headers_footers"])
 
+
+def test_tcvn_adoption_cover_and_parenthetical_annex(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "1. TCVN 14552-1.pdf"
+    work_dir = tmp_path / "work"
+    c = canvas.Canvas(str(pdf_path), pagesize=A4)
+    _, h = A4
+
+    # Page 1: TCVN cover with separate "TCVN" line + TCVN code + adopted ISO code
+    c.setFont("Helvetica-Bold", 14)
+    c.drawString(50, h - 50, "TCVN")
+    c.drawString(50, h - 75, "TCVN 14552-1:2025")
+    c.drawString(50, h - 98, "ISO 22480-1:2022")
+    c.setFont("Helvetica", 10)
+    c.drawString(50, h - 130, "Railway applications - Concrete sleepers and bearers - Part 1: General requirements")
+    c.showPage()
+
+    # Page 2: Body + parenthetical Annex A (normative) + A.1
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(50, h - 60, "1 Scope")
+    c.setFont("Helvetica", 10)
+    c.drawString(50, h - 80, "This standard specifies concrete sleepers and bearers for railway tracks.")
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(50, h - 115, "Annex A (normative)")
+    c.setFont("Helvetica-Bold", 10)
+    c.drawString(50, h - 135, "A.1 Acceptance tests")
+    c.setFont("Helvetica", 10)
+    c.drawString(50, h - 155, "Samples shall pass static and dynamic load tests as specified in Annex A.")
+    c.showPage()
+    c.save()
+
+    res = verify_single_pdf(pdf_path, work_dir)
+    assert res["decision"] == "auto_ingest"
+    job_dir = Path(res["job_dir"])
+    t0 = json.loads((job_dir / "t0.json").read_text(encoding="utf-8"))
+    t3 = json.loads((job_dir / "t3-structure.json").read_text(encoding="utf-8"))
+    t5 = json.loads((job_dir / "t5-quality.json").read_text(encoding="utf-8"))
+
+    assert t0["selected_code_raw"] == "TCVN 14552-1:2025"
+    assert t0["selected_year"] == 2025
+    assert "multiple_competing_codes_on_page_1" not in t0["ambiguity_reasons"]
+    assert all("TCVN TCVN" not in cand["value_raw"] for cand in t0["code_candidates"])
+    assert t5["gates"]["G4"]["metrics"]["orphan_section_count"] == 0
+    assert any(s["clause_no"] == "A.1" and s["parent_section_key"] is not None for s in t3["sections"])
+
+
+def test_g1_conflict_routes_to_needs_review_while_no_code_rejects(tmp_path: Path) -> None:
+    # 1. Filename vs page-1 code conflict -> needs_review (not reject)
+    pdf_conflict = tmp_path / "TCVN_14570.pdf"
+    c = canvas.Canvas(str(pdf_conflict), pagesize=A4)
+    _, h = A4
+    c.setFont("Helvetica-Bold", 12)
+    c.drawString(50, h - 60, "TCVN 14570-1:2025")
+    c.setFont("Helvetica", 10)
+    c.drawString(50, h - 90, "Railway applications - Fire protection on railway vehicles - Part 1: General")
+    c.drawString(50, h - 115, "Sufficient explanatory text on page 1 so G2 text coverage passes cleanly.")
+    c.showPage()
+    c.save()
+
+    res_conflict = verify_single_pdf(pdf_conflict, tmp_path / "w1")
+    assert res_conflict["decision"] == "needs_review"
+
+    # 2. Zero code candidates -> reject
+    pdf_nocode = tmp_path / "unidentified_doc.pdf"
+    c2 = canvas.Canvas(str(pdf_nocode), pagesize=A4)
+    c2.setFont("Helvetica", 10)
+    c2.drawString(50, h - 80, "Document without any standard identifier or year anywhere on page one.")
+    c2.showPage()
+    c2.save()
+
+    res_nocode = verify_single_pdf(pdf_nocode, tmp_path / "w2")
+    assert res_nocode["decision"] == "reject"
+
+

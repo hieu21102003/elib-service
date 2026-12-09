@@ -77,15 +77,20 @@ def evaluate_t5_quality(
     gates: dict[str, dict[str, Any]] = {}
 
     # G1: Metadata
+    # - Chỉ reject (`fail`) khi hoàn toàn không tìm thấy mã candidate nào (`code_candidates` rỗng).
+    # - Khi có mã candidate nhưng bị xung đột / mơ hồ -> `warn` (`needs_review`, đưa vào hàng đợi duyệt tay).
     g1_reasons = list(t0_data.get("ambiguity_reasons", []))
-    if not t0_data.get("selected_code_raw"):
+    code_candidates = t0_data.get("code_candidates", [])
+    if not code_candidates:
         g1_status = "fail"
         if "missing_code_raw" not in g1_reasons:
             g1_reasons.append("missing_code_raw")
-    elif t0_data.get("needs_manual_review") or not (
+    elif not t0_data.get("selected_code_raw") or t0_data.get("needs_manual_review") or not (
         t0_data.get("selected_title_vi") or t0_data.get("selected_title_en")
     ):
         g1_status = "warn"
+        if not t0_data.get("selected_code_raw") and "unresolved_code_conflict" not in g1_reasons:
+            g1_reasons.append("unresolved_code_conflict")
     else:
         g1_status = "pass"
     gates["G1"] = {
