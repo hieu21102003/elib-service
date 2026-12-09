@@ -34,6 +34,7 @@ import {
 } from '../src/standards/rag/chat.js';
 import {
   clearStandardDfCache,
+  detectStandardOverviewIntent,
   detectStandardScopeIntent,
   retrieveStandards
 } from '../src/standards/rag/retrieve.js';
@@ -1453,5 +1454,89 @@ describe('Standards RAG — sửa retrieval scope (filter 1 tiêu chuẩn, scope
     expect(dfSql).toBeTruthy();
     expect(dfSql).not.toContain('ts_stat');
     expect(dfSql).not.toContain('LIMIT 2000');
+  });
+});
+
+describe('Standards RAG — chế độ tổng quan (overview)', () => {
+  it('detectStandardOverviewIntent: nhận câu rộng, không cướp câu cụ thể', () => {
+    expect(detectStandardOverviewIntent('tiêu chuẩn về đường sắt')).toBe(true);
+    expect(detectStandardOverviewIntent('Các tiêu chuẩn liên quan đến cầu đường sắt gồm những gì?')).toBe(true);
+    expect(detectStandardOverviewIntent('Hệ thống tiêu chuẩn đường sắt ở Việt Nam')).toBe(true);
+    expect(detectStandardOverviewIntent('Liệt kê tiêu chuẩn về hầm')).toBe(true);
+    expect(detectStandardOverviewIntent('Tiêu chuẩn nào về tà vẹt bê tông?')).toBe(true);
+    // Câu cụ thể -> strict
+    expect(detectStandardOverviewIntent('Phạm vi áp dụng của TCVN 14575:2025 là gì?')).toBe(false);
+    expect(detectStandardOverviewIntent('Yêu cầu độ bền tĩnh theo TCVN 14575:2025 là bao nhiêu?')).toBe(false);
+    expect(detectStandardOverviewIntent('tiêu chuẩn về đường sắt quy định yêu cầu thử nghiệm thế nào?')).toBe(false);
+    expect(detectStandardOverviewIntent('Mục 4 của TCVN 14575:2025 quy định gì?')).toBe(false);
+  });
+
+  async function setupOverview() {
+    const db = new StandardsRagFakePool();
+    const embedder = new DeterministicFakeEmbedder(DEFAULT_STANDARDS_EMBED_DIM, 'gemini-embedding-001');
+    const user = makeUser('viewer', INT_ID, 'internal');
+    const specs = [
+      { code: 'TCVN 14575:2025', norm: 'TCVN14575:2025', base: 'TCVN14575', title: 'Ứng dụng đường sắt - Cửa sổ bên thân xe' },
+      { code: 'TCVN 14577:2025', norm: 'TCVN14577:2025', base: 'TCVN14577', title: 'Ứng dụng đường sắt - Thiết bị mô phỏng' },
+      { code: 'TCVN 9999:2025', norm: 'TCVN9999:2025', base: 'TCVN9999', title: 'Bê tông nhựa đường bộ' }
+    ];
+    for (const sp of specs) {
+      const std = db.addStandard({ normalized_code: sp.norm, base_key: sp.base, code_display: sp.code, title_vi: sp.title });
+      db.activePipelines.set(std.id, { standard_id: std.id, pipeline_version: 'std-b-0.9.0', job_id: null });
+      const { chunk } = db.addSectionAndChunk({
+        standardId: std.id, pipelineVersion: 'std-b-0.9.0', clauseNo: '1',
+        sectionTitle: 'Phạm vi áp dụng', headingPath: '1 Phạm vi áp dụng',
+        chunkKey: `${sp.base}-1`, content: `Phạm vi áp dụng của ${sp.title}.`, pdfPageStart: 5
+      });
+      const vec = (await embedder.embedDocuments([chunk.content]))[0];
+      db.embeddings.push({
+        chunk_id: chunk.id, embedding_model_id: 'gemini-embedding-001',
+        embedding_dim: DEFAULT_STANDARDS_EMBED_DIM, embedding: vec,
+        embed_text_sha256: computeEmbedTextSha256(buildStandardChunkEmbedText(chunk.heading_path, chunk.content))
+      });
+    }
+    clearStandardDfCache();
+    return { db, embedder, user };
+  }
+
+  it('retrieve overview: mode overview, catalog khớp chủ đề, chunk đa tiêu chuẩn', async () => {
+    const { db, embedder, user } = await setupOverview();
+    const res = await retrieveStandards('tiêu chuẩn về đường sắt', { pool: db.asPool(), embedder, user });
+    expect(res.mode).toBe('overview');
+    expect(res.catalog?.map((c) => c.code_display)).toEqual(
+      expect.arrayContaining(['TCVN 14575:2025', 'TCVN 14577:2025'])
+    );
+    expect(res.visibleStandardsCount).toBe(3);
+    expect(new Set(res.chunks.map((c) => c.normalized_code)).size).toBeGreaterThan(1);
+  });
+
+  it('chat overview: LLM không citation -> fallback danh mục, không từ chối trắng', async () => {
+    const { db, embedder, user } = await setupOverview();
+    const llm = new FakeLlmClient(() => ({ insufficient: false, answer: 'Tổng hợp chung.', citations: [] }));
+    const res = await chatStandards('tiêu chuẩn về đường sắt', {
+      pool: db.asPool(), embedder, llm, user, skipDbLog: true
+    });
+    expect(res.mode).toBe('overview');
+    expect(res.gateBranch).toBe('d');
+    expect(res.answer).toContain('TCVN 14575:2025');
+    expect(res.warnings).toContain('overview_catalog_fallback');
+  });
+
+  it('chat overview: citation xác thực được thì giữ câu tổng hợp của LLM', async () => {
+    const { db, embedder, user } = await setupOverview();
+    const llm = new FakeLlmClient((req) => {
+      const m = /\[#1\][^\n]*\n([^\n]+)/.exec(req.userPrompt);
+      return {
+        insufficient: false,
+        answer: 'Tổng quan đường sắt trong kho.',
+        citations: m ? [{ chunk: 1, quote: m[1].split(' ').slice(0, 5).join(' ') }] : []
+      };
+    });
+    const res = await chatStandards('tiêu chuẩn về đường sắt', {
+      pool: db.asPool(), embedder, llm, user, skipDbLog: true
+    });
+    expect(res.gateBranch).toBe('d');
+    expect(res.citations.length).toBeGreaterThan(0);
+    expect(res.answer).toContain('Tổng quan');
   });
 });
