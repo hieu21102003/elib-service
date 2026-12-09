@@ -1,4 +1,4 @@
-"""T4: Clause-aware standards chunker (no PDF re-read, 2040 estimated-token limit)."""
+"""T4: Clause-aware standards chunker (no PDF re-read, 1800 estimated-token limit)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any
 from standardmd import SCHEMA_VERSION
 from standardmd.t2_extract import _rows_to_markdown
 
-MAX_ESTIMATED_TOKENS = 2040
+MAX_ESTIMATED_TOKENS = 1800
 TOKEN_CHARS_PER_TOKEN = 2.2
 TOKEN_SAFETY_MARGIN = 1.1
 TOKEN_ESTIMATION_RULE = "ceil(((len(heading_path) + 1 + len(content)) / 2.2) * 1.1)"
@@ -76,7 +76,7 @@ def _split_oversized_paragraphs(
                 i += 1
                 continue
 
-        # Bản thân một đơn vị duy nhất vượt 2040 token -> không cắt lặng, giữ nguyên kèm cờ báo lỗi
+        # Bản thân một đơn vị duy nhất vượt trần 1800 token -> không cắt lặng, giữ nguyên kèm cờ báo lỗi
         chunks_out.append((para, ["exceeds_token_limit", "indivisible_oversized_unit"]))
         i += 1
 

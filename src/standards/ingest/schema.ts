@@ -5,7 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 
 export const SUPPORTED_SCHEMA_VERSION = '1.0.0';
-export const DEFAULT_PIPELINE_VERSION = 'std-b-0.6.0';
+export const DEFAULT_PIPELINE_VERSION = 'std-b-0.7.0';
 
 const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
 const StageNameSchema = z.enum(['T0', 'T1', 'T2', 'T3', 'T4', 'T5']);
