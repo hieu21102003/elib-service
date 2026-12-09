@@ -26,6 +26,14 @@ export interface StandardsChatRoutesDeps {
   now?: () => Date;
 }
 
+/** Hình dạng phản hồi GET /api/standards/widget-config (soi theo LegalWidgetConfigResponse). */
+export interface StandardsWidgetConfigResponse {
+  enabled: boolean;
+  allowed: boolean;
+  dailyLimit: number | null;
+  remainingToday: number | null;
+}
+
 export function registerStandardsChatRoutes(
   app: FastifyInstance,
   pool: pg.Pool,
@@ -62,6 +70,41 @@ export function registerStandardsChatRoutes(
     }
     return { embedder: cachedEmbedder, llm: cachedLlm };
   }
+
+  // Cấu hình & hạn mức widget trợ lý tiêu chuẩn theo trạng thái đăng nhập (Stage D).
+  // Luôn trả 200 để widget quyết định ẩn/hiện; khác POST /chat (404 khi cờ tắt).
+  // allowed chỉ đúng khi cờ STANDARDS_CHAT_ENABLED bật VÀ user đang active (bất kỳ
+  // user_type nào — quyền theo từng tiêu chuẩn + quota do POST /chat thực thi).
+  // Không allowed -> dailyLimit/remainingToday = null và không chạm standard_chat_logs.
+  app.get(
+    '/api/standards/widget-config',
+    { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const env = getEnv();
+      const chatCfg = parseStandardsChatConfig(env);
+      const user = request.currentUser ?? (await getCurrentUser(pool, request.cookies));
+
+      if (!chatCfg.enabled || !isActiveUser(user)) {
+        const body: StandardsWidgetConfigResponse = {
+          enabled: chatCfg.enabled,
+          allowed: false,
+          dailyLimit: null,
+          remainingToday: null
+        };
+        return reply.code(200).header('Cache-Control', 'private, no-store').send(body);
+      }
+
+      const quota = await checkUserDailyStandardsQuota(pool, user, chatCfg, getNow());
+      const body: StandardsWidgetConfigResponse = {
+        enabled: chatCfg.enabled,
+        allowed: true,
+        dailyLimit: quota.dailyLimit,
+        // Admin exempt -> remainingToday = null (soi theo legal widget-config).
+        remainingToday: quota.remainingToday
+      };
+      return reply.code(200).header('Cache-Control', 'private, no-store').send(body);
+    }
+  );
 
   app.post(
     '/api/standards/chat',
