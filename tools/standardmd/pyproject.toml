@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "standardmd"
+version = "0.1.0"
+description = "Local T0-T5 extraction, structure, chunking and quality-gate pipeline for technical standards PDFs"
+readme = "SPEC.md"
+requires-python = ">=3.11"
+# Runtime dependencies (tuyệt đối không thêm PyMuPDF / dependency AGPL):
+# - pdfplumber: MIT
+# - pypdfium2: Apache-2.0 / BSD-3-Clause
+# - Pillow: MIT-CMU
+dependencies = [
+    "pdfplumber>=0.11.0",
+    "pypdfium2>=4.30.0",
+    "Pillow>=10.0.0",
+]
+
+[project.optional-dependencies]
+# Dev/test dependencies:
+# - pytest: MIT
+# - reportlab: BSD-3-Clause
+dev = [
+    "pytest>=8.0.0",
+    "reportlab>=4.2.0",
+]
+
+[project.scripts]
+standardmd = "standardmd.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"

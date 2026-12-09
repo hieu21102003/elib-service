@@ -44,7 +44,8 @@
     "legal:index-amendments": "tsx src/scripts/legal-index-amendments.ts",
     "legal:backup": "tsx src/scripts/legal-backup.ts",
     "legal:restore": "tsx src/scripts/legal-restore.ts",
-    "standard:grants": "tsx src/scripts/standard-grants.ts"
+    "standard:grants": "tsx src/scripts/standard-grants.ts",
+    "ingest:standards": "tsx src/scripts/ingest-standards.ts"
   },
   "type": "module",
   "version": "0.1.0"
