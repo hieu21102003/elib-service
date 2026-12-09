@@ -497,3 +497,254 @@ def test_g1_conflict_routes_to_needs_review_while_no_code_rejects(tmp_path: Path
     assert res_nocode["decision"] == "reject"
 
 
+def _make_line(line_idx: int, text: str, *, bold: bool = True, size: float = 11.5) -> dict:
+    return {
+        "line_index": line_idx,
+        "text": text,
+        "bbox": [50.0, float(80 + line_idx * 18), 450.0, float(92 + line_idx * 18)],
+        "font_name": "Helvetica-Bold" if bold else "Helvetica",
+        "font_size": size,
+        "is_bold": bold,
+        "column_index": 0,
+    }
+
+
+def _evaluate_synthetic_t3(pages: list[dict]) -> tuple[dict, dict]:
+    from standardmd import SCHEMA_VERSION
+    from standardmd.t5_quality import evaluate_t5_quality
+
+    t0 = {
+        "schema_version": SCHEMA_VERSION,
+        "file_sha256": "0" * 64,
+        "source_filename": "TCVN_9999_2025.pdf",
+        "file_size_bytes": 2048,
+        "page_count": len(pages),
+        "duplicate_filenames": [],
+        "code_candidates": [
+            {"value_raw": "TCVN 9999:2025", "source": "filename", "page_index": 0, "confidence": 0.95}
+        ],
+        "year_candidates": [{"value": 2025, "source": "filename", "page_index": 0, "confidence": 0.95}],
+        "title_candidates": [
+            {
+                "value": "Tiêu chuẩn thử nghiệm cấu trúc synthetic",
+                "language": "vi",
+                "source": "first_pages",
+                "page_index": 1,
+                "confidence": 0.9,
+            }
+        ],
+        "selected_code_raw": "TCVN 9999:2025",
+        "selected_year": 2025,
+        "selected_title_vi": "Tiêu chuẩn thử nghiệm cấu trúc synthetic",
+        "selected_title_en": None,
+        "metadata_confidence": 0.95,
+        "needs_manual_review": False,
+        "ambiguity_reasons": [],
+    }
+    t1_pages = []
+    for p in pages:
+        chars = sum(len(ln["text"]) for ln in p["body_lines"])
+        t1_pages.append(
+            {
+                "pdf_page_index": p["pdf_page_index"],
+                "printed_page_label": p["printed_page_label"],
+                "char_count": chars,
+                "word_count": max(chars // 5, 1),
+                "image_count": 0,
+                "cid_count": 0,
+                "garbled_char_count": 0,
+                "broken_diacritic_count": 0,
+                "flags": [],
+                "is_anomalous": False,
+            }
+        )
+    t1 = {
+        "schema_version": SCHEMA_VERSION,
+        "total_pages": len(pages),
+        "pages": t1_pages,
+        "summary": {
+            "total_pages": len(pages),
+            "anomalous_pages": 0,
+            "blank_pages": 0,
+            "image_only_pages": 0,
+            "garbled_pages": 0,
+            "broken_diacritic_pages": 0,
+            "low_char_coverage_pages": 0,
+            "total_chars": sum(p["char_count"] for p in t1_pages),
+            "garbled_ratio": 0.0,
+            "broken_diacritic_ratio": 0.0,
+            "text_coverage_ratio": 1.0,
+        },
+    }
+    t2 = {
+        "schema_version": SCHEMA_VERSION,
+        "pages": pages,
+        "tables": [],
+        "formulas": [],
+        "figures": [],
+    }
+    t3 = build_t3_structure(t2, t1)
+    t4 = build_t4_chunks(t2, t3)
+    t5 = evaluate_t5_quality(t0, t1, t2, t3, t4)
+    return t3, t5
+
+
+def test_synthetic_numeric_parent_with_and_without_toc() -> None:
+    body_text = "Nội dung chi tiết đầy đủ điều khoản để kiểm tra độ phủ chữ và kích thước chunk chuẩn mực."
+    # 1. Không có mục lục: thiếu dòng tiêu đề trần "5", nhưng có 5.1, 5.2 giữa 4 và 6
+    pages_no_toc = [
+        {
+            "pdf_page_index": 1,
+            "printed_page_label": "1",
+            "width": 595,
+            "height": 842,
+            "is_two_column": False,
+            "body_lines": [
+                _make_line(0, "4 Phạm vi áp dụng"),
+                _make_line(1, body_text, bold=False, size=10.5),
+                _make_line(2, "5.1 Yêu cầu chung"),
+                _make_line(3, body_text, bold=False, size=10.5),
+                _make_line(4, "5.2 Yêu cầu bổ sung"),
+                _make_line(5, body_text, bold=False, size=10.5),
+                _make_line(6, "6 Phương pháp thử"),
+                _make_line(7, body_text, bold=False, size=10.5),
+            ],
+            "removed_headers_footers": [],
+            "removed_watermarks": [],
+        }
+    ]
+    t3_no_toc, t5_no_toc = _evaluate_synthetic_t3(pages_no_toc)
+    syn_5 = [s for s in t3_no_toc["sections"] if s["clause_no"] == "5"]
+    assert len(syn_5) == 1
+    assert syn_5[0]["is_synthetic"] is True
+    assert syn_5[0]["title"] == ""  # Không tự bịa tiêu đề khi không có trong TOC
+    assert syn_5[0]["parent_section_key"] is None
+    sub_51 = next(s for s in t3_no_toc["sections"] if s["clause_no"] == "5.1")
+    sub_52 = next(s for s in t3_no_toc["sections"] if s["clause_no"] == "5.2")
+    assert sub_51["parent_section_key"] == syn_5[0]["section_key"]
+    assert sub_52["parent_section_key"] == syn_5[0]["section_key"]
+    assert t5_no_toc["gates"]["G4"]["status"] == "pass"
+    assert t5_no_toc["gates"]["G4"]["metrics"]["clause_gaps"] == []
+    assert t5_no_toc["gates"]["G4"]["metrics"]["orphan_section_count"] == 0
+    assert t5_no_toc["gates"]["G4"]["metrics"]["synthetic_section_count"] == 1
+
+    # 2. Có mục lục in chứa "5 Yêu cầu kỹ thuật .... 1": lấy đúng title từ TOC
+    pages_with_toc = [
+        {
+            "pdf_page_index": 1,
+            "printed_page_label": None,
+            "width": 595,
+            "height": 842,
+            "is_two_column": False,
+            "body_lines": [
+                _make_line(0, "MỤC LỤC"),
+                _make_line(1, "4 Phạm vi áp dụng ................ 1", bold=False, size=10.5),
+                _make_line(2, "5 Yêu cầu kỹ thuật ............... 1", bold=False, size=10.5),
+                _make_line(3, "6 Phương pháp thử ................ 1", bold=False, size=10.5),
+            ],
+            "removed_headers_footers": [],
+            "removed_watermarks": [],
+        },
+        {
+            **pages_no_toc[0],
+            "pdf_page_index": 2,
+        },
+    ]
+    t3_toc, t5_toc = _evaluate_synthetic_t3(pages_with_toc)
+    syn_5_toc = next(s for s in t3_toc["sections"] if s["clause_no"] == "5")
+    assert syn_5_toc["is_synthetic"] is True
+    assert syn_5_toc["title"] == "Yêu cầu kỹ thuật"
+    assert t5_toc["gates"]["G4"]["status"] == "pass"
+
+    # 3. Thiếu thật cả mục 5 lẫn 5.* (4 -> 6) thì G4 vẫn phải warn
+    pages_real_gap = [
+        {
+            "pdf_page_index": 1,
+            "printed_page_label": "1",
+            "width": 595,
+            "height": 842,
+            "is_two_column": False,
+            "body_lines": [
+                _make_line(0, "4 Phạm vi áp dụng"),
+                _make_line(1, body_text, bold=False, size=10.5),
+                _make_line(2, "6 Phương pháp thử"),
+                _make_line(3, body_text, bold=False, size=10.5),
+            ],
+            "removed_headers_footers": [],
+            "removed_watermarks": [],
+        }
+    ]
+    _, t5_gap = _evaluate_synthetic_t3(pages_real_gap)
+    assert t5_gap["gates"]["G4"]["status"] == "warn"
+    assert "5" in t5_gap["gates"]["G4"]["metrics"]["clause_gaps"]
+
+
+def test_synthetic_letter_annex_parent_with_and_without_toc() -> None:
+    body_text = "Mô tả quy trình thử nghiệm phụ lục D để kiểm tra phân đoạn và xác nhận cây mục lục."
+    # 1. Không có mục lục: mục D bị thiếu tiêu đề trần, chỉ có D.1..D.3 sau mục 9
+    pages_no_toc = [
+        {
+            "pdf_page_index": 1,
+            "printed_page_label": "1",
+            "width": 595,
+            "height": 842,
+            "is_two_column": False,
+            "body_lines": [
+                _make_line(0, "9 Ghi nhãn"),
+                _make_line(1, body_text, bold=False, size=10.5),
+                _make_line(2, "D.1 Quy định chung"),
+                _make_line(3, body_text, bold=False, size=10.5),
+                _make_line(4, "D.2 Trình tự thực hiện"),
+                _make_line(5, body_text, bold=False, size=10.5),
+                _make_line(6, "D.3 Báo cáo kết quả"),
+                _make_line(7, body_text, bold=False, size=10.5),
+            ],
+            "removed_headers_footers": [],
+            "removed_watermarks": [],
+        }
+    ]
+    t3_no_toc, t5_no_toc = _evaluate_synthetic_t3(pages_no_toc)
+    syn_d = [s for s in t3_no_toc["sections"] if s["clause_no"] == "D"]
+    assert len(syn_d) == 1
+    assert syn_d[0]["is_synthetic"] is True
+    assert syn_d[0]["section_role"] == "annex"
+    assert syn_d[0]["title"] == ""
+    assert syn_d[0]["parent_section_key"] is None
+    for child_cno in ("D.1", "D.2", "D.3"):
+        child = next(s for s in t3_no_toc["sections"] if s["clause_no"] == child_cno)
+        assert child["parent_section_key"] == syn_d[0]["section_key"]
+    assert t5_no_toc["gates"]["G4"]["status"] == "pass"
+    assert t5_no_toc["gates"]["G4"]["metrics"]["orphan_section_count"] == 0
+
+    # 2. Có TOC chứa "Phụ lục D (quy định) Thử nghiệm đặc biệt .... 2"
+    pages_with_toc = [
+        {
+            "pdf_page_index": 1,
+            "printed_page_label": None,
+            "width": 595,
+            "height": 842,
+            "is_two_column": False,
+            "body_lines": [
+                _make_line(0, "MỤC LỤC"),
+                _make_line(1, "9 Ghi nhãn ....................................... 2", bold=False, size=10.5),
+                _make_line(2, "Phụ lục D (quy định) Thử nghiệm đặc biệt ........ 2", bold=False, size=10.5),
+                _make_line(3, "D.1 Quy định chung ............................... 2", bold=False, size=10.5),
+            ],
+            "removed_headers_footers": [],
+            "removed_watermarks": [],
+        },
+        {
+            **pages_no_toc[0],
+            "pdf_page_index": 2,
+        },
+    ]
+    t3_toc, t5_toc = _evaluate_synthetic_t3(pages_with_toc)
+    syn_d_toc = next(s for s in t3_toc["sections"] if s["clause_no"] == "D")
+    assert syn_d_toc["is_synthetic"] is True
+    assert syn_d_toc["section_role"] == "annex"
+    assert syn_d_toc["title"] == "Phụ lục D (quy định) – Thử nghiệm đặc biệt"
+    assert t5_toc["gates"]["G4"]["status"] == "pass"
+    assert t5_toc["gates"]["G4"]["metrics"]["orphan_section_count"] == 0
+
+
+

@@ -39,11 +39,14 @@ def _clause_sequence_gaps(sections: list[dict[str, Any]]) -> list[str]:
     """Check for missing integer numbers among sibling numbered clauses (e.g. 4.1 -> 4.3)."""
     gaps: list[str] = []
     siblings: dict[tuple[str | None, str], list[int]] = {}
+    all_clause_nos: set[str] = set()
     for s in sections:
         cno = s.get("clause_no")
         if not cno:
             continue
-        parts = str(cno).split(".")
+        cno_str = str(cno)
+        all_clause_nos.add(cno_str)
+        parts = cno_str.split(".")
         if not parts[-1].isdigit():
             continue
         prefix = ".".join(parts[:-1])
@@ -57,6 +60,8 @@ def _clause_sequence_gaps(sections: list[dict[str, Any]]) -> list[str]:
             if b - a > 1:
                 for missing in range(a + 1, b):
                     label = f"{prefix}.{missing}" if prefix else str(missing)
+                    if any(c == label or c.startswith(f"{label}.") for c in all_clause_nos):
+                        continue
                     gaps.append(label)
     return gaps
 
@@ -203,6 +208,7 @@ def evaluate_t5_quality(
         "status": g4_status,
         "metrics": {
             "section_count": len(sections),
+            "synthetic_section_count": sum(1 for s in sections if s.get("is_synthetic")),
             "clause_gaps": gaps,
             "orphan_section_count": len(orphans),
             "has_printed_toc": bool(t3_data.get("toc_reconciliation", {}).get("has_printed_toc")),

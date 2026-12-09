@@ -13,6 +13,7 @@ import {
   DEFAULT_PIPELINE_VERSION,
   loadAndValidateJobBundle,
   SUPPORTED_SCHEMA_VERSION,
+  T3SectionSchema,
   type JobArtifactsBundle
 } from '../src/standards/ingest/schema.js';
 import {
@@ -207,7 +208,8 @@ function makeSyntheticBundle(
         pdf_page_end: 2,
         printed_page_start: '1',
         printed_page_end: '1',
-        position: 0
+        position: 0,
+        is_synthetic: false
       },
       {
         section_key: 'main:4.1#1',
@@ -220,7 +222,8 @@ function makeSyntheticBundle(
         pdf_page_end: 2,
         printed_page_start: '1',
         printed_page_end: '1',
-        position: 1
+        position: 1,
+        is_synthetic: false
       }
     ],
     toc_reconciliation: {
@@ -637,6 +640,8 @@ class IngestFakePool {
         standard_id: params[0],
         parent_id: params[2],
         section_key: params[3],
+        clause_no: params[4],
+        title: params[5],
         position: params[12]
       });
       return { rows: [{ id }] };
@@ -758,6 +763,71 @@ describe('Schema validation & ranh giới work-dir ngoài repo', () => {
     bundle.manifest.artifacts.T0!.sha256 = sha256(badT0Str);
     await writeFile(path.join(jobDir, 'manifest.json'), JSON.stringify(bundle.manifest), 'utf8');
     await expect(loadAndValidateJobBundle(jobDir)).rejects.toThrow();
+  });
+
+  it('chấp nhận section synthetic title rỗng nhưng chặn section thường thiếu title và nạp sạch', async () => {
+    const baseSection = {
+      section_key: 'main:5:syn#0',
+      parent_section_key: null,
+      clause_no: '5',
+      heading_path: '5',
+      section_role: 'main' as const,
+      pdf_page_start: 2,
+      pdf_page_end: 2,
+      printed_page_start: '1',
+      printed_page_end: '1',
+      position: 0
+    };
+    const parsedSyn = T3SectionSchema.parse({
+      ...baseSection,
+      title: '',
+      is_synthetic: true
+    });
+    expect(parsedSyn.is_synthetic).toBe(true);
+    expect(parsedSyn.title).toBe('');
+
+    expect(() =>
+      T3SectionSchema.parse({
+        ...baseSection,
+        section_key: 'main:5#0',
+        title: '   ',
+        is_synthetic: false
+      })
+    ).toThrow(/Non-synthetic sections must have a non-empty title/);
+
+    const work = await mkdtemp(path.join(tmpdir(), 'std-b-syn-ingest-'));
+    tempDirs.push(work);
+    const jobDir = path.join(work, 'jobs', 'b'.repeat(64), DEFAULT_PIPELINE_VERSION);
+    const bundle = makeSyntheticBundle(jobDir, { fileSha: 'b'.repeat(64), codeRaw: 'TCVN 14577:2025' });
+    bundle.t3.sections = [
+      parsedSyn,
+      {
+        section_key: 'main:5.1#1',
+        parent_section_key: parsedSyn.section_key,
+        clause_no: '5.1',
+        title: 'Yêu cầu chi tiết',
+        heading_path: '5 > 5.1 Yêu cầu chi tiết',
+        section_role: 'main',
+        pdf_page_start: 2,
+        pdf_page_end: 2,
+        printed_page_start: '1',
+        printed_page_end: '1',
+        position: 1,
+        is_synthetic: false
+      }
+    ];
+    bundle.t4.chunks[0].section_key = 'main:5.1#1';
+    bundle.t4.chunks[1].section_key = 'main:5.1#1';
+    bundle.t3.citations.forEach((c) => {
+      c.source_section_key = 'main:5.1#1';
+    });
+    await writeBundleToDisk(bundle);
+    const loaded = await loadAndValidateJobBundle(jobDir);
+    const db = new IngestFakePool();
+    const res = await ingestStandardJob(db.asPool(), loaded);
+    expect(res.action).toBe('ingested');
+    expect(db.sections).toHaveLength(2);
+    expect(db.sections[0].title).toBe('');
   });
 });
 

@@ -167,12 +167,50 @@ def _norm_title_for_match(s: str) -> str:
     return re.sub(r"[^a-z0-9à-ỹđ]+", " ", s.lower()).strip()
 
 
+def _build_toc_title_map(toc_titles: list[str]) -> dict[tuple[str, str], str]:
+    """Extract exact titles per (section_role, clause_no) from printed TOC lines without inventing anything."""
+    toc_map: dict[tuple[str, str], str] = {}
+    for entry in toc_titles:
+        text = re.sub(r"\s+", " ", entry).strip()
+        if not text:
+            continue
+
+        m_an = RE_ANNEX.match(text)
+        if m_an:
+            an_id = m_an.group(1).upper()
+            paren_note = (m_an.group(2) or "").strip()
+            title_tail = (m_an.group(3) or m_an.group(4) or "").strip()
+            title = f"Phụ lục {an_id}"
+            if paren_note:
+                title += f" ({paren_note})"
+            if title_tail:
+                title += f" – {title_tail}"
+            toc_map.setdefault(("annex", an_id), title)
+            continue
+
+        m_asub = RE_ANNEX_SUBCLAUSE.match(text)
+        if m_asub:
+            toc_map.setdefault(("annex", m_asub.group(1)), m_asub.group(2).strip())
+            continue
+
+        m_cw = RE_CLAUSE_WORD.match(text)
+        if m_cw:
+            toc_map.setdefault(("main", m_cw.group(1)), (m_cw.group(2) or text).strip())
+            continue
+
+        m_num = RE_NUMBERED_CLAUSE.match(text)
+        if m_num:
+            toc_map.setdefault(("main", m_num.group(1)), m_num.group(2).strip())
+    return toc_map
+
+
 def build_t3_structure(t2_data: dict[str, Any], t1_data: dict[str, Any]) -> dict[str, Any]:
     """Build clause tree, TOC reconciliation and ordered citations solely from t2-raw.json + t1.json."""
     pages = t2_data.get("pages", [])
     t1_labels = {int(p["pdf_page_index"]): p.get("printed_page_label") for p in t1_data.get("pages", [])}
     median_size = _median_body_font_size(pages)
     toc_pages, toc_titles = _detect_toc_pages(pages)
+    toc_title_map = _build_toc_title_map(toc_titles)
 
     sections: list[dict[str, Any]] = []
     line_to_section: dict[tuple[int, int], tuple[str, bool]] = {}
@@ -181,6 +219,12 @@ def build_t3_structure(t2_data: dict[str, Any], t1_data: dict[str, Any]) -> dict
     current_role = "other"
     current_annex: str | None = None
     active_section: dict[str, Any] | None = None
+
+    def _extend_stack_pages(page_idx: int, printed_label: str | None) -> None:
+        for anc in stack:
+            anc["pdf_page_end"] = page_idx
+            if printed_label is not None:
+                anc["printed_page_end"] = printed_label
 
     for p in pages:
         p_idx = int(p["pdf_page_index"])
@@ -194,27 +238,76 @@ def build_t3_structure(t2_data: dict[str, Any], t1_data: dict[str, Any]) -> dict
             if heading is not None:
                 level = int(heading["level"])
                 role = heading["section_role"]
+                cno = heading["clause_no"]
                 current_role = role
                 current_annex = heading["annex_prefix"]
 
-                # Thu hẹp stack tới đúng cấp cha
-                while stack and (
-                    stack[-1]["level"] >= level
-                    or (stack[-1]["section_role"] != role and role in ("foreword", "annex", "commentary"))
-                ):
-                    stack.pop()
+                ancestors: list[str] = []
+                if cno and "." in str(cno):
+                    parts = str(cno).split(".")
+                    ancestors = [".".join(parts[:i]) for i in range(1, len(parts))]
+
+                # Thu hẹp stack tới đúng cấp cha; tách khỏi cha cũ nếu clause_no không nằm trong chuỗi tiền bối
+                while stack:
+                    top = stack[-1]
+                    role_switch = top["section_role"] != role and role in ("foreword", "annex", "commentary")
+                    mismatch_ancestor = (
+                        bool(ancestors)
+                        and top["section_role"] == role
+                        and top.get("clause_no") not in ancestors
+                        and not (role == "annex" and str(cno).split(".")[0].isdigit() and top["level"] == 1)
+                    )
+                    if top["level"] >= level or role_switch or mismatch_ancestor:
+                        stack.pop()
+                    else:
+                        break
+
+                # Tự tạo section cha tổng hợp nếu mục con xuất hiện mà thiếu tiêu đề cha
+                if ancestors:
+                    parts = str(cno).split(".")
+                    anc_role = "annex" if (parts[0].isalpha() or role == "annex") else "main"
+                    existing_stack_cnos = {s.get("clause_no") for s in stack if s.get("clause_no")}
+                    for anc_idx, anc_cno in enumerate(ancestors, start=1):
+                        if anc_cno in existing_stack_cnos:
+                            continue
+                        syn_parent = stack[-1] if stack else None
+                        syn_pos = len(sections)
+                        syn_key = f"{anc_role}:{anc_cno}:syn#{syn_pos}"
+                        syn_title = toc_title_map.get((anc_role, anc_cno), "")
+                        syn_label = f"{anc_cno} {syn_title}".strip() if syn_title else anc_cno
+                        syn_heading_path = f"{syn_parent['heading_path']} > {syn_label}" if syn_parent else syn_label
+                        syn_sec = {
+                            "section_key": syn_key,
+                            "parent_section_key": syn_parent["section_key"] if syn_parent else None,
+                            "clause_no": anc_cno,
+                            "title": syn_title,
+                            "heading_path": syn_heading_path,
+                            "section_role": anc_role,
+                            "pdf_page_start": p_idx,
+                            "pdf_page_end": p_idx,
+                            "printed_page_start": printed_lbl,
+                            "printed_page_end": printed_lbl,
+                            "position": syn_pos,
+                            "is_synthetic": True,
+                            "level": anc_idx,
+                        }
+                        sections.append(syn_sec)
+                        stack.append(syn_sec)
+                        existing_stack_cnos.add(anc_cno)
+
+                _extend_stack_pages(p_idx, printed_lbl)
 
                 parent = stack[-1] if stack else None
                 pos = len(sections)
-                cno_slug = heading["clause_no"] or "0"
+                cno_slug = cno or "0"
                 sec_key = f"{role}:{cno_slug}#{pos}"
-                label_part = f"{heading['clause_no']} {heading['title']}" if heading["clause_no"] else heading["title"]
+                label_part = f"{cno} {heading['title']}" if cno else heading["title"]
                 heading_path = f"{parent['heading_path']} > {label_part}" if parent else label_part
 
                 sec = {
                     "section_key": sec_key,
                     "parent_section_key": parent["section_key"] if parent else None,
-                    "clause_no": heading["clause_no"],
+                    "clause_no": cno,
                     "title": heading["title"],
                     "heading_path": heading_path,
                     "section_role": role,
@@ -223,6 +316,7 @@ def build_t3_structure(t2_data: dict[str, Any], t1_data: dict[str, Any]) -> dict
                     "printed_page_start": printed_lbl,
                     "printed_page_end": printed_lbl,
                     "position": pos,
+                    "is_synthetic": False,
                     "level": level,
                 }
                 sections.append(sec)
@@ -230,20 +324,18 @@ def build_t3_structure(t2_data: dict[str, Any], t1_data: dict[str, Any]) -> dict
                 active_section = sec
                 line_to_section[(p_idx, l_idx)] = (sec_key, True)
             elif active_section is not None:
-                active_section["pdf_page_end"] = p_idx
-                if printed_lbl is not None:
-                    active_section["printed_page_end"] = printed_lbl
+                _extend_stack_pages(p_idx, printed_lbl)
                 line_to_section[(p_idx, l_idx)] = (active_section["section_key"], False)
 
     # Đối chiếu mục lục in (nếu có) với các section trích được
-    body_norms = [_norm_title_for_match(s["heading_path"]) for s in sections]
+    sec_norm_pairs = [(_norm_title_for_match(s["heading_path"]), _norm_title_for_match(s["title"])) for s in sections]
     matched_count = 0
     missing_in_body: list[str] = []
     for toc_entry in toc_titles:
         tn = _norm_title_for_match(toc_entry)
         if not tn:
             continue
-        if any(tn in bn or _norm_title_for_match(s["title"]) in tn for bn, s in zip(body_norms, sections)):
+        if any(tn in bn or (bool(st) and st in tn) for bn, st in sec_norm_pairs):
             matched_count += 1
         else:
             missing_in_body.append(toc_entry)
