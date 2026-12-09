@@ -4,7 +4,6 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
-import { loadConfig } from '../config.js';
 import { createPool } from '../db.js';
 import { extractDbNameFromUrl } from '../legal/db-safety.js';
 import {
@@ -183,7 +182,13 @@ export async function runIngestStandards(
 async function main(): Promise<void> {
   const args = parseIngestStandardsArgs(process.argv.slice(2));
   const safeWorkDir = assertWorkDirOutsideRepo(args.workDir);
-  const dbUrl = args.databaseUrl?.trim() || process.env.TEST_DATABASE_URL?.trim() || loadConfig().databaseUrl;
+  // Bắt buộc chỉ định rõ database pilot/test: không fallback về config để tránh nạp nhầm production.
+  const dbUrl = args.databaseUrl?.trim() || process.env.TEST_DATABASE_URL?.trim();
+  if (!dbUrl) {
+    throw new Error(
+      'Thiếu database đích. Hãy truyền --database-url <pilot-test-db-url> hoặc đặt TEST_DATABASE_URL.'
+    );
+  }
   const dbName = extractDbNameFromUrl(dbUrl) ?? '(unknown)';
   console.log(
     `[ingest:standards] Target DB="${dbName}", workDir="${safeWorkDir}", pipelineVersion="${args.pipelineVersion}", dryRun=${args.dryRun}`

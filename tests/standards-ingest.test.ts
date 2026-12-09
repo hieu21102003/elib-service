@@ -1062,5 +1062,6 @@ describe.skipIf(!hasDb)('Stage B Ingest — kiểm thử SQL thật trên Postgr
     } finally {
       await pool.end();
     }
-  });
+    // Áp 8 migration + nạp thật mất >5s nên cần timeout 60s như test DB chặng A.
+  }, 60_000);
 });
