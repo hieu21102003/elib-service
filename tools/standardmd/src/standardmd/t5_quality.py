@@ -8,7 +8,7 @@ from typing import Any
 
 from standardmd import SCHEMA_VERSION
 
-THRESHOLDS_VERSION = "1.0.0"
+THRESHOLDS_VERSION = "1.3.0"
 
 DEFAULT_THRESHOLDS: dict[str, Any] = {
     "g2_min_text_coverage_ratio": 0.70,
@@ -19,7 +19,7 @@ DEFAULT_THRESHOLDS: dict[str, Any] = {
     "g3_reject_broken_diacritic_ratio": 0.10,
     "g4_max_clause_gaps": 0,
     "g4_max_orphan_sections": 0,
-    "g5_max_estimated_tokens": 2040,
+    "g5_max_estimated_tokens": 1600,
     "g5_min_chunk_tokens_warn": 4,
     "g6_min_formula_confidence": 0.75,
 }

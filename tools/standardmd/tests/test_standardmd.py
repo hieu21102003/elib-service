@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -745,6 +746,354 @@ def test_synthetic_letter_annex_parent_with_and_without_toc() -> None:
     assert syn_d_toc["title"] == "Phụ lục D (quy định) – Thử nghiệm đặc biệt"
     assert t5_toc["gates"]["G4"]["status"] == "pass"
     assert t5_toc["gates"]["G4"]["metrics"]["orphan_section_count"] == 0
+
+
+def test_c0_annex_prose_not_heading_multiline_fold_and_diagram_font_ignored() -> None:
+    pages = [
+        {
+            "pdf_page_index": 1,
+            "printed_page_label": "43",
+            "width": 595,
+            "height": 842,
+            "is_two_column": False,
+            "body_lines": [
+                _make_line(0, "Phụ lục F", bold=True, size=12.0),
+                _make_line(1, "(Quy định)", bold=True, size=12.0),
+                _make_line(2, "Quy trình thử nghiệm độ bền lớp bịt kín mép", bold=True, size=12.0),
+                _make_line(3, "F.1 Mẫu thử", bold=True, size=11.0),
+                _make_line(4, "Thử nghiệm được tiến hành trên sáu mẫu theo quy định tại", bold=False, size=11.0),
+                _make_line(5, "Phụ lục F, và hai mẫu còn lại để dự phòng.", bold=False, size=11.0),
+                _make_line(6, "Phụ lục này áp dụng cho sản xuất hàng loạt.", bold=False, size=11.0),
+                _make_line(7, "F.2 Quy trình thử nghiệm", bold=True, size=11.0),
+                _make_line(8, "Đo điểm sương và tiến hành 72 chu kỳ thử nghiệm.", bold=False, size=11.0),
+                _make_line(9, "F.3 Thử nghiệm khả năng chịu ẩm", bold=True, size=11.0),
+                _make_line(10, "Đặt mẫu trong buồng khí hậu 42 ngày.", bold=False, size=11.0),
+            ],
+            "removed_headers_footers": [],
+            "removed_watermarks": [],
+        },
+        {
+            "pdf_page_index": 2,
+            "printed_page_label": "44",
+            "width": 595,
+            "height": 842,
+            "is_two_column": False,
+            "body_lines": [
+                _make_line(0, "Phụ lục A", bold=True, size=12.0),
+                _make_line(1, "(quy định)", bold=False, size=11.0),
+                _make_line(2, "Quy trình tính toán động năng", bold=True, size=12.0),
+                _make_line(3, "6.4 Đặc tính của từng loại", bold=True, size=7.5),
+                _make_line(4, "5.3.2 Tích phân theo thời gian", bold=True, size=7.5),
+                _make_line(5, "6.6 Các tính toán gia tốc hãm khác", bold=True, size=7.5),
+                _make_line(6, "Nội dung thuyết minh quy trình bằng cỡ chữ chuẩn 11pt.", bold=False, size=11.0),
+            ],
+            "removed_headers_footers": [],
+            "removed_watermarks": [],
+        },
+    ]
+
+    t3, _ = _evaluate_synthetic_t3(pages)
+    cnos = [s["clause_no"] for s in t3["sections"]]
+    assert "N" not in cnos
+    assert cnos.count("F") == 1
+    assert "6.4" not in cnos and "5.3.2" not in cnos and "6.6" not in cnos
+
+    sec_f = next(s for s in t3["sections"] if s["clause_no"] == "F")
+    assert sec_f["title"] == "Phụ lục F (Quy định) – Quy trình thử nghiệm độ bền lớp bịt kín mép"
+    for sub in ("F.1", "F.2", "F.3"):
+        s = next(x for x in t3["sections"] if x["clause_no"] == sub)
+        assert s["parent_section_key"] == sec_f["section_key"]
+        assert "và hai mẫu còn lại" not in s["heading_path"]
+        assert s["heading_path"].startswith(
+            "F Phụ lục F (Quy định) – Quy trình thử nghiệm độ bền lớp bịt kín mép > "
+        )
+
+    sec_a = next(s for s in t3["sections"] if s["clause_no"] == "A")
+    assert sec_a["title"] == "Phụ lục A (quy định) – Quy trình tính toán động năng"
+
+
+def test_conservative_token_estimator_splits_mid_size_paragraphs_before_embed_limit() -> None:
+    # 4500 ký tự vượt giới hạn 2040 token theo hệ số 2.2 (+10% biên an toàn -> 2250 token),
+    # nên đoạn văn nhiều đoạn ~4500 ký tự phải được tách nhỏ trước khi xuất T4.
+    assert estimate_tokens("1 Phạm vi", "x" * 4490) == 2251
+    paras = [f"Đoạn thử nghiệm số {i}: " + ("nội dung kỹ thuật " * 50) for i in range(6)]
+    t2 = {
+        "schema_version": "1.0.0",
+        "pages": [
+            {
+                "pdf_page_index": 1,
+                "printed_page_label": "1",
+                "width": 595,
+                "height": 842,
+                "is_two_column": False,
+                "body_lines": [
+                    _make_line(0, "4 Yêu cầu chung", bold=True, size=12.0),
+                    *[
+                        {
+                            **_make_line(idx + 1, p, bold=False, size=10.5),
+                            "bbox": [50.0, float(100 + idx * 40), 500.0, float(115 + idx * 40)],
+                        }
+                        for idx, p in enumerate(paras)
+                    ],
+                ],
+                "removed_headers_footers": [],
+                "removed_watermarks": [],
+            }
+        ],
+        "tables": [],
+        "formulas": [],
+        "figures": [],
+    }
+    t1 = {"pages": [{"pdf_page_index": 1, "printed_page_label": "1"}]}
+    t3 = build_t3_structure(t2, t1)
+    t4 = build_t4_chunks(t2, t3)
+    assert t4["token_estimation_rule"] == "ceil(1.1 * (alpha/2.2 + digits + symbols + 0.4*whitespace))"
+    assert t4["chunk_count"] >= 2
+    assert all(ch["token_count"] <= MAX_ESTIMATED_TOKENS for ch in t4["chunks"])
+
+
+def test_weighted_token_estimator_counts_dense_tables_heavier_than_prose() -> None:
+    """std-b-0.9.0: bảng dày chữ số/ký hiệu tokenize nặng hơn văn bản thường.
+
+    Ba chunk bảng pilot từng vỡ giới hạn embedding 2040 token thật
+    (2217/2071/2165) trong khi công thức chars/2.2 cũ ước lượng
+    2032/1655/1468; ước lượng có trọng số cho 2561/2375/2321.
+    """
+    dense_table = "| 1234,56 | 7890,12 | -3,45 |\n" * 80
+    old_estimate = math.ceil(len(dense_table) / 2.2 * 1.1)
+    assert old_estimate < 2040
+    assert estimate_tokens("", dense_table) > 2040
+
+    prose = "nội dung kỹ thuật " * 100
+    old_prose = math.ceil(len(prose) / 2.2 * 1.1)
+    assert estimate_tokens("", prose) < old_prose * 1.2
+
+
+def test_oversized_multipage_tables_split_by_rows_preserving_header_order_and_pages() -> None:
+    """Regression test cho 4 hình thái bảng nhiều trang bị rớt ở std-b-0.5.0:
+    1) 3 cột, 59 hàng (trang 9..12); 2) 9 cột, 91 hàng (trang 14..15);
+    3) 2 cột, 32 hàng dài (trang 95..97); 4) 5 cột, 82 hàng (trang 28..32).
+    """
+    from standardmd.t2_extract import _rows_to_markdown
+
+    cases = [
+        # (name, header, num_body_rows, start_page, end_page, cell_pad, caption)
+        ("14553-3", ["Ký hiệu", "Mô tả", "Đơn vị"], 58, 9, 12, 95, "Bảng 1 - Ký hiệu thiết kế"),
+        ("14560-1", ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "Song song", "Lệnh một"], 90, 14, 15, 10, None),
+        ("14567", ["Điều khoản", "Yêu cầu"], 31, 95, 97, 175, "Bảng A.1 - Danh mục yêu cầu"),
+        ("14565-2", ["TT", "Mô tả đặc tính", "Ký hiệu", "Giá trị ví dụ", "Đơn vị"], 81, 28, 32, 48, "Bảng C.1 - Thông số tính toán"),
+    ]
+
+    for name, header, body_count, p_start, p_end, pad, caption in cases:
+        rows = [header]
+        row_pages = [p_start]
+        span = max(1, p_end - p_start + 1)
+        for idx in range(body_count):
+            pg = p_start + min(span - 1, (idx * span) // body_count)
+            first_cell = f"{name}-R{idx:03d}"
+            row = [first_cell] + [f"V{idx}-{c}_{'x' * pad}" for c in range(1, len(header))]
+            rows.append(row)
+            row_pages.append(pg)
+
+        pages_meta = [
+            {
+                "pdf_page_index": pg,
+                "printed_page_label": str(pg),
+                "width": 595,
+                "height": 842,
+                "is_two_column": False,
+                "body_lines": [],
+                "removed_headers_footers": [],
+                "removed_watermarks": [],
+            }
+            for pg in range(p_start, p_end + 1)
+        ]
+        # Thêm line section để gán heading_path
+        t3_fake = {
+            "sections": [
+                {
+                    "section_key": f"main:sec#{name}",
+                    "parent_section_key": None,
+                    "clause_no": "4",
+                    "title": f"Mục {name}",
+                    "heading_path": f"4 Mục {name}",
+                    "section_role": "main",
+                    "pdf_page_start": p_start,
+                    "pdf_page_end": p_end,
+                    "printed_page_start": str(p_start),
+                    "printed_page_end": str(p_end),
+                    "position": 0,
+                    "is_synthetic": False,
+                }
+            ],
+            "toc_reconciliation": {"toc_page_indices": []},
+            "line_section_map": [],
+        }
+        t2_fake = {
+            "pages": pages_meta,
+            "tables": [
+                {
+                    "artifact_key": f"table:p{p_start}:0",
+                    "label": caption.split(" - ")[0] if caption else None,
+                    "caption": caption,
+                    "notes": ["CHÚ THÍCH: Kiểm tra đủ chú thích ở mảnh cuối."],
+                    "pdf_page_start": p_start,
+                    "pdf_page_end": p_end,
+                    "printed_page_label": str(p_start),
+                    "bbox": [40.0, 60.0, 550.0, 780.0],
+                    "extraction_method": "lines",
+                    "is_multipage": True,
+                    "row_count": len(rows),
+                    "col_count": len(header),
+                    "rows": rows,
+                    "row_pages": row_pages,
+                    "representation_format": "markdown",
+                    "representation": _rows_to_markdown(rows),
+                    "extraction_confidence": 0.9,
+                    "use_original_image": False,
+                    "crop_image_ref": None,
+                }
+            ],
+            "formulas": [],
+            "figures": [],
+        }
+
+        t4 = build_t4_chunks(t2_fake, t3_fake)
+        tbl_chunks = [c for c in t4["chunks"] if c["chunk_type"] == "table"]
+        assert len(tbl_chunks) >= 2, f"{name} must split into >= 2 chunks"
+
+        expected_header_line = "| " + " | ".join(header) + " |"
+        collected_row_ids: list[str] = []
+        for idx_c, ch in enumerate(tbl_chunks):
+            assert ch["token_count"] <= MAX_ESTIMATED_TOKENS
+            assert "split_table_rows" in ch["flags"]
+            assert "exceeds_token_limit" not in ch["flags"]
+            assert p_start <= ch["pdf_page_start"] <= ch["pdf_page_end"] <= p_end
+            if caption and idx_c < len(tbl_chunks) - 1 or (caption and expected_header_line in ch["content"]):
+                assert caption in ch["content"]
+            if expected_header_line in ch["content"]:
+                for line in ch["content"].splitlines():
+                    if line.startswith(f"| {name}-R"):
+                        collected_row_ids.append(line.split("|")[1].strip())
+
+        assert collected_row_ids == [f"{name}-R{i:03d}" for i in range(body_count)]
+        # Thứ tự trang không giảm dần giữa các mảnh liên tiếp
+        for a, b in zip(tbl_chunks, tbl_chunks[1:]):
+            assert a["pdf_page_start"] <= b["pdf_page_start"]
+        assert "CHÚ THÍCH: Kiểm tra đủ chú thích ở mảnh cuối." in tbl_chunks[-1]["content"]
+
+
+def test_terms_section_splits_on_numbered_term_boundaries_across_pages() -> None:
+    """Mục 3 Thuật ngữ và định nghĩa trải dài nhiều trang với khoảng cách dòng hẹp (10.5pt < 12pt)
+    phải tách đoạn tại ranh giới thuật ngữ 3.1..3.19, không tách nhầm các số đo như 3.5 mm hay 3.10 MPa.
+    """
+    raw_entries: list[tuple[int, str]] = []
+    for idx in range(1, 19):
+        page = 6 + (idx - 1) // 5  # phân bổ qua các trang 6..9
+        raw_entries.append((page, f"3.{idx}"))
+        raw_entries.append((page, f"Thuật ngữ kỹ thuật số {idx} (technical term {idx})"))
+        if idx == 5:
+            raw_entries.append((page, "Định nghĩa tổng hợp cho thuật ngữ kiểm thử có chiều dày tối thiểu"))
+            raw_entries.append((page, "3.5 mm theo yêu cầu thiết kế chung và độ bền cơ học."))
+        elif idx == 10:
+            raw_entries.append((page, "Áp suất thử nghiệm duy trì ổn định trong buồng kín đạt mức"))
+            raw_entries.append((page, "3.10 MPa khi đo ở điều kiện nhiệt độ tiêu chuẩn."))
+        else:
+            raw_entries.append(
+                (
+                    page,
+                    f"Định nghĩa chi tiết của thuật ngữ số {idx} mô tả phạm vi áp dụng kỹ thuật, phương pháp thử nghiệm và điều kiện đo chuẩn xác trên mẫu.",
+                )
+            )
+
+    raw_entries.append((9, "3.19 Thuật ngữ có tiêu đề cùng dòng"))
+    raw_entries.append((9, "Nội dung giải thích tiếp theo cho thuật ngữ thứ mười chín."))
+
+    pages_dict: dict[int, list[dict[str, Any]]] = {p: [] for p in range(6, 10)}
+    y_by_page: dict[int, float] = {p: 100.0 for p in range(6, 10)}
+
+    def add_line(page: int, text: str, bold: bool = False, size: float = 10.5) -> None:
+        idx_on_page = len(pages_dict[page])
+        y0 = y_by_page[page]
+        ln = {
+            **_make_line(idx_on_page, text, bold=bold, size=size),
+            "bbox": [50.0, y0, 520.0, y0 + 11.0],
+        }
+        pages_dict[page].append(ln)
+        y_by_page[page] = y0 + 21.5  # gap = 10.5pt (< 12.0pt)
+
+    add_line(6, "3 Thuật ngữ và định nghĩa", bold=True, size=12.0)
+    for page, text in raw_entries:
+        add_line(page, text, bold=False, size=10.5)
+
+    pages_meta = [
+        {
+            "pdf_page_index": p,
+            "printed_page_label": str(p),
+            "width": 595,
+            "height": 842,
+            "is_two_column": False,
+            "body_lines": pages_dict[p],
+            "removed_headers_footers": [],
+            "removed_watermarks": [],
+        }
+        for p in range(6, 10)
+    ]
+
+    sec_obj = {
+        "section_key": "main:3#3",
+        "parent_section_key": None,
+        "clause_no": "3",
+        "title": "Thuật ngữ và định nghĩa",
+        "heading_path": "3 Thuật ngữ và định nghĩa",
+        "section_role": "main",
+        "pdf_page_start": 6,
+        "pdf_page_end": 9,
+        "printed_page_start": "6",
+        "printed_page_end": "9",
+        "position": 0,
+        "is_synthetic": False,
+    }
+    line_map = []
+    for p in range(6, 10):
+        for ln in pages_dict[p]:
+            is_h = p == 6 and ln["line_index"] == 0
+            line_map.append(
+                {
+                    "pdf_page_index": p,
+                    "line_index": ln["line_index"],
+                    "section_key": "main:3#3",
+                    "is_heading": is_h,
+                }
+            )
+
+    t2_fake = {"schema_version": "1.0.0", "pages": pages_meta, "tables": [], "formulas": [], "figures": []}
+    t3_fake = {"sections": [sec_obj], "toc_reconciliation": {"toc_page_indices": []}, "line_section_map": line_map}
+
+    t4 = build_t4_chunks(t2_fake, t3_fake)
+    text_chunks = [c for c in t4["chunks"] if c["chunk_type"] == "text"]
+    assert len(text_chunks) >= 2
+    for ch in text_chunks:
+        assert ch["token_count"] <= MAX_ESTIMATED_TOKENS
+        assert "exceeds_token_limit" not in ch["flags"]
+        assert "indivisible_oversized_unit" not in ch["flags"]
+
+    merged = "\n".join(ch["content"] for ch in text_chunks)
+    last_pos = -1
+    for idx in range(1, 20):
+        marker = f"3.{idx}"
+        pos = merged.find(marker, last_pos + 1)
+        assert pos > last_pos, f"Missing or out-of-order marker {marker}"
+        last_pos = pos
+
+    assert "\n3.5 mm" not in merged
+    assert "tối thiểu 3.5 mm" in merged
+    assert "\n3.10 MPa" not in merged
+    assert "đạt mức 3.10 MPa" in merged
+
+
+
+
 
 
 

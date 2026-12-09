@@ -263,8 +263,8 @@ function makeSyntheticBundle(
 
   const t4 = {
     schema_version: SUPPORTED_SCHEMA_VERSION as '1.0.0',
-    token_estimation_rule: 'ceil((len(heading_path) + 1 + len(content)) / 3.5)',
-    max_estimated_tokens: 2040,
+    token_estimation_rule: 'ceil(1.1 * (alpha/2.2 + digits + symbols + 0.4*whitespace))',
+    max_estimated_tokens: 1600,
     chunk_count: 2,
     chunks: [
       {
@@ -385,6 +385,7 @@ interface IngestFakeSnapshot {
   chunks: Array<Record<string, unknown>>;
   tablesFormulas: Array<Record<string, unknown>>;
   citations: Array<Record<string, unknown>>;
+  activePipelines: Map<string, { standard_id: string; pipeline_version: string; job_id: string }>;
 }
 
 class IngestFakePool {
@@ -398,6 +399,7 @@ class IngestFakePool {
   chunks: Array<Record<string, unknown>> = [];
   tablesFormulas: Array<Record<string, unknown>> = [];
   citations: Array<Record<string, unknown>> = [];
+  activePipelines = new Map<string, { standard_id: string; pipeline_version: string; job_id: string }>();
   failOnTableInsert = false;
   missingTable: string | null = null;
   private txSnapshot: IngestFakeSnapshot | null = null;
@@ -413,7 +415,8 @@ class IngestFakePool {
       sections: this.sections.map((r) => ({ ...r })),
       chunks: this.chunks.map((r) => ({ ...r })),
       tablesFormulas: this.tablesFormulas.map((r) => ({ ...r })),
-      citations: this.citations.map((r) => ({ ...r }))
+      citations: this.citations.map((r) => ({ ...r })),
+      activePipelines: new Map([...this.activePipelines.entries()].map(([k, v]) => [k, { ...v }]))
     };
   }
 
@@ -427,6 +430,7 @@ class IngestFakePool {
     this.chunks = snap.chunks;
     this.tablesFormulas = snap.tablesFormulas;
     this.citations = snap.citations;
+    this.activePipelines = snap.activePipelines;
   }
 
   async connect() {
@@ -684,6 +688,15 @@ class IngestFakePool {
         target_standard_id: params[8],
         link_status: params[9],
         citation_type: params[10]
+      });
+      return { rows: [] };
+    }
+
+    if (s.startsWith('INSERT INTO standard_active_pipelines')) {
+      this.activePipelines.set(String(params[0]), {
+        standard_id: String(params[0]),
+        pipeline_version: String(params[1]),
+        job_id: String(params[2])
       });
       return { rows: [] };
     }

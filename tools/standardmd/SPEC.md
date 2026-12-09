@@ -46,7 +46,7 @@
 - **`section_key`**: Khóa ổn định theo cấu trúc cây và vị trí thứ tự đọc, không phụ thuộc đường dẫn file hay thứ tự quét thư mục. Ví dụ: `main:4.1.5#3`, `annex:A.1#12`, `foreword:0#0`.
 - **`chunk_key`**: Khóa ổn định theo `section_key`, loại chunk và vị trí (ví dụ: `c:0001:main:4.1.5#3:text`).
 - **`artifact_key`**: Khóa ổn định theo loại, trang PDF bắt đầu và thứ tự trên trang/tài liệu (ví dụ: `table:p2:0`, `formula:p5:1`).
-- **`token_count`**: Ước lượng nhất quán bằng công thức `ceil((len(heading_path) + 1 + len(content)) / 3.5)`. Đây là chỉ số ước lượng (không phải tokenizer thực), dùng cho giới hạn cứng `2040` token ước lượng.
+- **`token_count`**: Ước lượng có trọng số theo loại ký tự bằng công thức `ceil(1.1 * (alpha/2.2 + digits + symbols + 0.4*whitespace))` trên `heading_path + content` (chữ cái /2.2; chữ số và ký hiệu — kể cả dấu `|` của bảng markdown — tính 1.0/ký tự; khoảng trắng 0.4/ký tự; biên an toàn 1.1). Hiệu chỉnh trên ba chunk bảng pilot từng vỡ giới hạn embedding (token thật 2217/2071/2165, công thức chars/2.2 cũ ước lượng 2032/1655/1468): công thức mới ước lượng 2561/2375/2321, đều trên token thật. Đây là chỉ số ước lượng (không phải tokenizer thực), dùng cho giới hạn mềm chunker `1600` token ước lượng nhằm giữ biên an toàn dưới giới hạn cứng `2040` token thực tế lúc embedding.
 
 ---
 
@@ -57,7 +57,7 @@
 | Trường | Kiểu | Mô tả |
 | --- | --- | --- |
 | `schema_version` | `string` | Hiện tại `"1.0.0"` |
-| `pipeline_version` | `string` | Mặc định `"std-b-0.3.0"` |
+| `pipeline_version` | `string` | Mặc định `"std-b-0.9.0"` |
 | `file_sha256` | `string (64 hex)` | SHA-256 của file PDF nguồn |
 | `source_filename` | `string` | Đường dẫn tương đối / tên file trong thư mục đầu vào |
 | `file_size_bytes` | `integer >= 1` | Kích thước file PDF |
@@ -91,7 +91,7 @@
 
 - `pages[]`: `{ pdf_page_index, width, height, is_two_column, body_lines[], removed_headers_footers[], removed_watermarks[] }`
   - Mỗi dòng: `{ line_index, text, bbox [x0, top, x1, bottom], font_name, font_size, is_bold, column_index }`
-- `tables[]`: `{ artifact_key, label, caption, notes[], pdf_page_start, pdf_page_end, printed_page_label, bbox, extraction_method ("lines" | "borderless_text"), is_multipage, row_count, col_count, rows (string[][]), representation_format ("markdown"), representation, extraction_confidence, use_original_image, crop_image_ref }`
+- `tables[]`: `{ artifact_key, label, caption, notes[], pdf_page_start, pdf_page_end, printed_page_label, bbox, extraction_method ("lines" | "borderless_text"), is_multipage, row_count, col_count, rows (string[][]), row_pages? (int[]), representation_format ("markdown"), representation, extraction_confidence, use_original_image, crop_image_ref }`
 - `formulas[]`: `{ artifact_key, label, pdf_page_start, pdf_page_end, printed_page_label, bbox, representation_format ("latex" | "plain_text" | null), representation, extraction_confidence, use_original_image, crop_image_ref, context_text }`
 - `figures[]`: `{ artifact_key, label, caption, pdf_page_start, pdf_page_end, printed_page_label, bbox }`
 
@@ -103,13 +103,13 @@
 
 ### 4.6. `t4-chunks.json` — Cắt chunk
 
-- `token_estimation_rule`: `"ceil((len(heading_path) + 1 + len(content)) / 3.5)"`
-- `max_estimated_tokens`: `2040`
+- `token_estimation_rule`: `"ceil(1.1 * (alpha/2.2 + digits + symbols + 0.4*whitespace))"`
+- `max_estimated_tokens`: `1600`
 - `chunks[]`: `{ chunk_key, section_key, position, chunk_type ("text" | "table" | "formula" | "figure_caption"), section_role, heading_path, content, token_count, pdf_page_start, pdf_page_end, printed_page_label, bbox, extraction_confidence, flags[], artifact_key }`
 
 ### 4.7. `t5-quality.json` — Cổng chất lượng G1–G7
 
-- `thresholds_version`: `"1.0.0"`
+- `thresholds_version`: `"1.3.0"`
 - `thresholds`: map ngưỡng đã dùng
 - `gates`: `{ G1..G7 }` — mỗi cổng có `{ gate, status ("pass" | "warn" | "fail"), metrics, thresholds, reasons[] }`
 - `decision`: `"auto_ingest" | "needs_review" | "reject"`

@@ -45,7 +45,9 @@
     "legal:backup": "tsx src/scripts/legal-backup.ts",
     "legal:restore": "tsx src/scripts/legal-restore.ts",
     "standard:grants": "tsx src/scripts/standard-grants.ts",
-    "ingest:standards": "tsx src/scripts/ingest-standards.ts"
+    "ingest:standards": "tsx src/scripts/ingest-standards.ts",
+    "embed:standards": "tsx src/scripts/embed-standards.ts",
+    "standards:eval": "tsx src/scripts/standards-eval.ts"
   },
   "type": "module",
   "version": "0.1.0"

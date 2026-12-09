@@ -19,6 +19,10 @@ import { registerInternalStandardsRoutes } from './routes/internal-standards.js'
 import { registerStandardFileRoutes } from './routes/standards-files.js';
 import { registerTocRoutes } from './routes/toc.js';
 import { registerLegalRoutes, type LegalRoutesDeps } from './routes/legal.js';
+import {
+  registerStandardsChatRoutes,
+  type StandardsChatRoutesDeps
+} from './routes/standards-chat.js';
 import { startPreviewJob } from './previews/job.js';
 import { startCodeCheckJob } from './standards/code-check-job.js';
 import { startTocJob } from './toc/job.js';
@@ -52,6 +56,7 @@ export interface CreateAppOptions {
    */
   logStream?: NodeJS.WritableStream;
   legalDeps?: LegalRoutesDeps;
+  standardsChatDeps?: StandardsChatRoutesDeps;
 
 }
 
@@ -196,6 +201,7 @@ export async function createApp(opts: CreateAppOptions = {}) {
   registerStandardFileRoutes(app, pool);
   registerTocRoutes(app, pool, cfg);
   registerLegalRoutes(app, pool, opts.legalDeps);
+  registerStandardsChatRoutes(app, pool, opts.standardsChatDeps);
 
   if (opts.previewJob) {
     const job = startPreviewJob(pool, storage, cfg, (message) => app.log.info(message));
