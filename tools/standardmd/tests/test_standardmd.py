@@ -851,6 +851,121 @@ def test_conservative_token_estimator_splits_mid_size_paragraphs_before_embed_li
     assert all(ch["token_count"] <= MAX_ESTIMATED_TOKENS for ch in t4["chunks"])
 
 
+def test_oversized_multipage_tables_split_by_rows_preserving_header_order_and_pages() -> None:
+    """Regression test cho 4 hình thái bảng nhiều trang bị rớt ở std-b-0.5.0:
+    1) 3 cột, 59 hàng (trang 9..12); 2) 9 cột, 91 hàng (trang 14..15);
+    3) 2 cột, 32 hàng dài (trang 95..97); 4) 5 cột, 82 hàng (trang 28..32).
+    """
+    from standardmd.t2_extract import _rows_to_markdown
+
+    cases = [
+        # (name, header, num_body_rows, start_page, end_page, cell_pad, caption)
+        ("14553-3", ["Ký hiệu", "Mô tả", "Đơn vị"], 58, 9, 12, 95, "Bảng 1 - Ký hiệu thiết kế"),
+        ("14560-1", ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "Song song", "Lệnh một"], 90, 14, 15, 10, None),
+        ("14567", ["Điều khoản", "Yêu cầu"], 31, 95, 97, 175, "Bảng A.1 - Danh mục yêu cầu"),
+        ("14565-2", ["TT", "Mô tả đặc tính", "Ký hiệu", "Giá trị ví dụ", "Đơn vị"], 81, 28, 32, 48, "Bảng C.1 - Thông số tính toán"),
+    ]
+
+    for name, header, body_count, p_start, p_end, pad, caption in cases:
+        rows = [header]
+        row_pages = [p_start]
+        span = max(1, p_end - p_start + 1)
+        for idx in range(body_count):
+            pg = p_start + min(span - 1, (idx * span) // body_count)
+            first_cell = f"{name}-R{idx:03d}"
+            row = [first_cell] + [f"V{idx}-{c}_{'x' * pad}" for c in range(1, len(header))]
+            rows.append(row)
+            row_pages.append(pg)
+
+        pages_meta = [
+            {
+                "pdf_page_index": pg,
+                "printed_page_label": str(pg),
+                "width": 595,
+                "height": 842,
+                "is_two_column": False,
+                "body_lines": [],
+                "removed_headers_footers": [],
+                "removed_watermarks": [],
+            }
+            for pg in range(p_start, p_end + 1)
+        ]
+        # Thêm line section để gán heading_path
+        t3_fake = {
+            "sections": [
+                {
+                    "section_key": f"main:sec#{name}",
+                    "parent_section_key": None,
+                    "clause_no": "4",
+                    "title": f"Mục {name}",
+                    "heading_path": f"4 Mục {name}",
+                    "section_role": "main",
+                    "pdf_page_start": p_start,
+                    "pdf_page_end": p_end,
+                    "printed_page_start": str(p_start),
+                    "printed_page_end": str(p_end),
+                    "position": 0,
+                    "is_synthetic": False,
+                }
+            ],
+            "toc_reconciliation": {"toc_page_indices": []},
+            "line_section_map": [],
+        }
+        t2_fake = {
+            "pages": pages_meta,
+            "tables": [
+                {
+                    "artifact_key": f"table:p{p_start}:0",
+                    "label": caption.split(" - ")[0] if caption else None,
+                    "caption": caption,
+                    "notes": ["CHÚ THÍCH: Kiểm tra đủ chú thích ở mảnh cuối."],
+                    "pdf_page_start": p_start,
+                    "pdf_page_end": p_end,
+                    "printed_page_label": str(p_start),
+                    "bbox": [40.0, 60.0, 550.0, 780.0],
+                    "extraction_method": "lines",
+                    "is_multipage": True,
+                    "row_count": len(rows),
+                    "col_count": len(header),
+                    "rows": rows,
+                    "row_pages": row_pages,
+                    "representation_format": "markdown",
+                    "representation": _rows_to_markdown(rows),
+                    "extraction_confidence": 0.9,
+                    "use_original_image": False,
+                    "crop_image_ref": None,
+                }
+            ],
+            "formulas": [],
+            "figures": [],
+        }
+
+        t4 = build_t4_chunks(t2_fake, t3_fake)
+        tbl_chunks = [c for c in t4["chunks"] if c["chunk_type"] == "table"]
+        assert len(tbl_chunks) >= 2, f"{name} must split into >= 2 chunks"
+
+        expected_header_line = "| " + " | ".join(header) + " |"
+        collected_row_ids: list[str] = []
+        for idx_c, ch in enumerate(tbl_chunks):
+            assert ch["token_count"] <= MAX_ESTIMATED_TOKENS
+            assert "split_table_rows" in ch["flags"]
+            assert "exceeds_token_limit" not in ch["flags"]
+            assert p_start <= ch["pdf_page_start"] <= ch["pdf_page_end"] <= p_end
+            if caption and idx_c < len(tbl_chunks) - 1 or (caption and expected_header_line in ch["content"]):
+                assert caption in ch["content"]
+            if expected_header_line in ch["content"]:
+                for line in ch["content"].splitlines():
+                    if line.startswith(f"| {name}-R"):
+                        collected_row_ids.append(line.split("|")[1].strip())
+
+        assert collected_row_ids == [f"{name}-R{i:03d}" for i in range(body_count)]
+        # Thứ tự trang không giảm dần giữa các mảnh liên tiếp
+        for a, b in zip(tbl_chunks, tbl_chunks[1:]):
+            assert a["pdf_page_start"] <= b["pdf_page_start"]
+        assert "CHÚ THÍCH: Kiểm tra đủ chú thích ở mảnh cuối." in tbl_chunks[-1]["content"]
+
+
+
 
 
 

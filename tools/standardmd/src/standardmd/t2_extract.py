@@ -718,6 +718,7 @@ def extract_t2_raw(
             if same_next_page and same_cols and ((prev_near_bottom and curr_near_top) or has_cont_hint or repeated_header):
                 rows_to_add = raw_tb["rows"][1:] if repeated_header else raw_tb["rows"]
                 prev["rows"].extend(rows_to_add)
+                prev["row_pages"].extend([raw_tb["pdf_page_index"]] * len(rows_to_add))
                 prev["row_count"] = len(prev["rows"])
                 prev["pdf_page_end"] = raw_tb["pdf_page_index"]
                 prev["is_multipage"] = True
@@ -745,6 +746,7 @@ def extract_t2_raw(
                     "row_count": len(rows),
                     "col_count": raw_tb["col_count"],
                     "rows": rows,
+                    "row_pages": [raw_tb["pdf_page_index"]] * len(rows),
                     "representation_format": "markdown",
                     "representation": _rows_to_markdown(rows),
                     "extraction_confidence": 0.9 if raw_tb["extraction_method"] == "lines" else 0.78,

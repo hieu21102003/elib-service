@@ -5,7 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 
 export const SUPPORTED_SCHEMA_VERSION = '1.0.0';
-export const DEFAULT_PIPELINE_VERSION = 'std-b-0.5.0';
+export const DEFAULT_PIPELINE_VERSION = 'std-b-0.6.0';
 
 const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
 const StageNameSchema = z.enum(['T0', 'T1', 'T2', 'T3', 'T4', 'T5']);
@@ -129,6 +129,7 @@ export const T2TableSchema = z.object({
   row_count: z.number().int().min(1),
   col_count: z.number().int().min(1),
   rows: z.array(z.array(z.string())),
+  row_pages: z.array(z.number().int().min(1)).optional(),
   representation_format: z.enum(['markdown', 'html', 'json', 'latex', 'plain_text']).nullable(),
   representation: z.string().nullable(),
   extraction_confidence: z.number().min(0).max(1).nullable(),

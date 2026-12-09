@@ -507,7 +507,7 @@ export async function ingestStandardJob(
           manifest.pipeline_version
         ]
       );
-      if (ch.artifact_key) {
+      if (ch.artifact_key && !chunkIdByArtifactKey.has(ch.artifact_key)) {
         chunkIdByArtifactKey.set(ch.artifact_key, { chunkId: chRes.rows[0].id, sectionId });
       }
     }

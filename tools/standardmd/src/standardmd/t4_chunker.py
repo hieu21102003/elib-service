@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from standardmd import SCHEMA_VERSION
+from standardmd.t2_extract import _rows_to_markdown
 
 MAX_ESTIMATED_TOKENS = 2040
 TOKEN_CHARS_PER_TOKEN = 2.2
@@ -81,6 +82,83 @@ def _split_oversized_paragraphs(
 
     flush()
     return chunks_out
+
+
+def _split_oversized_table_rows(
+    heading_path: str,
+    title_line: str | None,
+    rows: list[list[str]],
+    row_pages: list[int] | None,
+    notes: list[str],
+    fallback_page_start: int,
+    fallback_page_end: int,
+    max_tokens: int = MAX_ESTIMATED_TOKENS,
+) -> list[tuple[str, int, int, list[str]]]:
+    """Split an oversized Markdown table along row boundaries, repeating table title and header row."""
+    header_row = rows[0]
+    body_rows = rows[1:]
+    has_row_pages = isinstance(row_pages, list) and len(row_pages) == len(rows)
+    body_pages = [int(p) for p in row_pages[1:]] if has_row_pages else [fallback_page_start] * len(body_rows)
+
+    def format_part(part_rows: list[list[str]], extra_notes: list[str] | None = None) -> str:
+        pieces: list[str] = []
+        if title_line:
+            pieces.append(title_line)
+        pieces.append(_rows_to_markdown([header_row, *part_rows]))
+        if extra_notes:
+            pieces.extend(extra_notes)
+        return "\n".join(pieces).strip()
+
+    packed: list[tuple[list[list[str]], int, int]] = []
+    curr_rows: list[list[str]] = []
+    curr_pages: list[int] = []
+
+    for r, pg in zip(body_rows, body_pages):
+        cand_rows = curr_rows + [r]
+        if curr_rows and estimate_tokens(heading_path, format_part(cand_rows)) > max_tokens:
+            p_s = min(curr_pages) if has_row_pages else fallback_page_start
+            p_e = max(curr_pages) if has_row_pages else fallback_page_end
+            packed.append((curr_rows, p_s, p_e))
+            curr_rows = [r]
+            curr_pages = [pg]
+        else:
+            curr_rows = cand_rows
+            curr_pages.append(pg)
+
+    if curr_rows:
+        p_s = min(curr_pages) if has_row_pages else fallback_page_start
+        p_e = max(curr_pages) if has_row_pages else fallback_page_end
+        packed.append((curr_rows, p_s, p_e))
+
+    out: list[tuple[str, int, int, list[str]]] = []
+    clean_notes = [str(n) for n in notes if str(n).strip()]
+
+    for idx, (p_rows, p_s, p_e) in enumerate(packed):
+        is_last = idx == len(packed) - 1
+        if is_last and clean_notes:
+            with_notes = format_part(p_rows, clean_notes)
+            if estimate_tokens(heading_path, with_notes) <= max_tokens:
+                txt = with_notes
+                clean_notes = []
+            else:
+                txt = format_part(p_rows)
+        else:
+            txt = format_part(p_rows)
+
+        part_flags = ["split_table_rows"]
+        if estimate_tokens(heading_path, txt) > max_tokens:
+            part_flags.extend(["exceeds_token_limit", "indivisible_oversized_unit"])
+        out.append((txt, p_s, p_e, part_flags))
+
+    if clean_notes:
+        note_body = "\n".join(([title_line] if title_line else []) + clean_notes).strip()
+        last_page = out[-1][2] if out else fallback_page_end
+        note_flags = ["split_table_rows"]
+        if estimate_tokens(heading_path, note_body) > max_tokens:
+            note_flags.append("exceeds_token_limit")
+        out.append((note_body, last_page, last_page, note_flags))
+
+    return out
 
 
 def build_t4_chunks(t2_data: dict[str, Any], t3_data: dict[str, Any]) -> dict[str, Any]:
@@ -252,14 +330,16 @@ def build_t4_chunks(t2_data: dict[str, Any], t3_data: dict[str, Any]) -> dict[st
                 return s
         return sections[0] if sections else None
 
-    # Bảng: luôn đi kèm tiêu đề/caption và chú thích
+    printed_label_by_page: dict[int, str | None] = {
+        int(p["pdf_page_index"]): p.get("printed_page_label") for p in pages
+    }
+
+    # Bảng: luôn đi kèm tiêu đề/caption và chú thích; nếu vượt trần token thì tách theo hàng
     for tb in t2_data.get("tables", []):
-        sec = section_for_page(int(tb["pdf_page_start"]))
+        title_line = str(tb["caption"]) if tb.get("caption") else (str(tb["label"]) if tb.get("label") else None)
         parts: list[str] = []
-        if tb.get("caption"):
-            parts.append(str(tb["caption"]))
-        elif tb.get("label"):
-            parts.append(str(tb["label"]))
+        if title_line:
+            parts.append(title_line)
         if tb.get("representation"):
             parts.append(str(tb["representation"]))
         if tb.get("notes"):
@@ -268,20 +348,56 @@ def build_t4_chunks(t2_data: dict[str, Any], t3_data: dict[str, Any]) -> dict[st
         flags = ["multipage_table"] if tb.get("is_multipage") else []
         if tb.get("extraction_method") == "borderless_text":
             flags.append("borderless_table")
-        append_chunk(
-            section_key=sec["section_key"] if sec else None,
-            chunk_type="table",
-            section_role=sec["section_role"] if sec else "main",
-            heading_path=sec["heading_path"] if sec else "Bảng",
-            content=content,
-            pdf_page_start=int(tb["pdf_page_start"]),
-            pdf_page_end=int(tb["pdf_page_end"]),
-            printed_page_label=tb.get("printed_page_label"),
-            bbox=tb.get("bbox"),
-            confidence=tb.get("extraction_confidence"),
-            flags=flags,
-            artifact_key=tb["artifact_key"],
-        )
+
+        tb_rows = tb.get("rows") or []
+        tb_page_start = int(tb["pdf_page_start"])
+        tb_page_end = int(tb["pdf_page_end"])
+        sec = section_for_page(tb_page_start)
+        heading_path = sec["heading_path"] if sec else "Bảng"
+
+        if estimate_tokens(heading_path, content) <= MAX_ESTIMATED_TOKENS or len(tb_rows) < 2:
+            append_chunk(
+                section_key=sec["section_key"] if sec else None,
+                chunk_type="table",
+                section_role=sec["section_role"] if sec else "main",
+                heading_path=heading_path,
+                content=content,
+                pdf_page_start=tb_page_start,
+                pdf_page_end=tb_page_end,
+                printed_page_label=tb.get("printed_page_label"),
+                bbox=tb.get("bbox"),
+                confidence=tb.get("extraction_confidence"),
+                flags=flags,
+                artifact_key=tb["artifact_key"],
+            )
+        else:
+            split_tables = _split_oversized_table_rows(
+                heading_path=heading_path,
+                title_line=title_line,
+                rows=tb_rows,
+                row_pages=tb.get("row_pages"),
+                notes=tb.get("notes") or [],
+                fallback_page_start=tb_page_start,
+                fallback_page_end=tb_page_end,
+                max_tokens=MAX_ESTIMATED_TOKENS,
+            )
+            for part_txt, part_p_start, part_p_end, part_flags in split_tables:
+                part_sec = section_for_page(part_p_start) or sec
+                part_hp = part_sec["heading_path"] if part_sec else heading_path
+                append_chunk(
+                    section_key=part_sec["section_key"] if part_sec else None,
+                    chunk_type="table",
+                    section_role=part_sec["section_role"] if part_sec else "main",
+                    heading_path=part_hp,
+                    content=part_txt,
+                    pdf_page_start=part_p_start,
+                    pdf_page_end=part_p_end,
+                    printed_page_label=printed_label_by_page.get(part_p_start, tb.get("printed_page_label")),
+                    bbox=tb.get("bbox"),
+                    confidence=tb.get("extraction_confidence"),
+                    flags=[*flags, *part_flags],
+                    artifact_key=tb["artifact_key"],
+                )
 
     # Công thức: giữ ngữ cảnh tối thiểu và tham chiếu ảnh gốc nếu cần
     for fm in t2_data.get("formulas", []):

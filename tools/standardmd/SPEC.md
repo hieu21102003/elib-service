@@ -57,7 +57,7 @@
 | Trường | Kiểu | Mô tả |
 | --- | --- | --- |
 | `schema_version` | `string` | Hiện tại `"1.0.0"` |
-| `pipeline_version` | `string` | Mặc định `"std-b-0.5.0"` |
+| `pipeline_version` | `string` | Mặc định `"std-b-0.6.0"` |
 | `file_sha256` | `string (64 hex)` | SHA-256 của file PDF nguồn |
 | `source_filename` | `string` | Đường dẫn tương đối / tên file trong thư mục đầu vào |
 | `file_size_bytes` | `integer >= 1` | Kích thước file PDF |
@@ -91,7 +91,7 @@
 
 - `pages[]`: `{ pdf_page_index, width, height, is_two_column, body_lines[], removed_headers_footers[], removed_watermarks[] }`
   - Mỗi dòng: `{ line_index, text, bbox [x0, top, x1, bottom], font_name, font_size, is_bold, column_index }`
-- `tables[]`: `{ artifact_key, label, caption, notes[], pdf_page_start, pdf_page_end, printed_page_label, bbox, extraction_method ("lines" | "borderless_text"), is_multipage, row_count, col_count, rows (string[][]), representation_format ("markdown"), representation, extraction_confidence, use_original_image, crop_image_ref }`
+- `tables[]`: `{ artifact_key, label, caption, notes[], pdf_page_start, pdf_page_end, printed_page_label, bbox, extraction_method ("lines" | "borderless_text"), is_multipage, row_count, col_count, rows (string[][]), row_pages? (int[]), representation_format ("markdown"), representation, extraction_confidence, use_original_image, crop_image_ref }`
 - `formulas[]`: `{ artifact_key, label, pdf_page_start, pdf_page_end, printed_page_label, bbox, representation_format ("latex" | "plain_text" | null), representation, extraction_confidence, use_original_image, crop_image_ref, context_text }`
 - `figures[]`: `{ artifact_key, label, caption, pdf_page_start, pdf_page_end, printed_page_label, bbox }`
 
