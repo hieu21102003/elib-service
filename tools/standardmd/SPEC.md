@@ -57,7 +57,7 @@
 | Trường | Kiểu | Mô tả |
 | --- | --- | --- |
 | `schema_version` | `string` | Hiện tại `"1.0.0"` |
-| `pipeline_version` | `string` | Mặc định `"std-b-0.1.0"` |
+| `pipeline_version` | `string` | Mặc định `"std-b-0.2.0"` |
 | `file_sha256` | `string (64 hex)` | SHA-256 của file PDF nguồn |
 | `source_filename` | `string` | Đường dẫn tương đối / tên file trong thư mục đầu vào |
 | `file_size_bytes` | `integer >= 1` | Kích thước file PDF |

@@ -10,7 +10,11 @@ from standardmd import SCHEMA_VERSION
 from standardmd.t0_scan import RE_STANDARD_CODE
 
 RE_FOREWORD = re.compile(r"^(LỜI NÓI ĐẦU|FOREWORD|GIỚI THIỆU|INTRODUCTION)\b(.*)$", re.IGNORECASE)
-RE_ANNEX = re.compile(r"^(?:PHỤ LỤC|ANNEX)\s+([A-Z0-9]+)(?:\s*[:.\-–—]\s*(.*))?$", re.IGNORECASE)
+RE_ANNEX = re.compile(
+    r"^(?:PHỤ\s*LỤC|ANNEX)\s+([A-Z0-9]+)"
+    r"(?:\s*(?:\(([^)]*)\))?\s*(?:[:.\-–—]\s*(.*)|(.*))?)?$",
+    re.IGNORECASE,
+)
 RE_COMMENTARY = re.compile(r"^(?:GIẢI THÍCH|COMMENTARY|THUYẾT MINH)\b(.*)$", re.IGNORECASE)
 RE_CLAUSE_WORD = re.compile(r"^(?:Điều|Clause|Section)\s+(\d+[a-z]?)(?:\s*[.:–—\-]\s*(.+))?$", re.IGNORECASE)
 RE_ANNEX_SUBCLAUSE = re.compile(r"^([A-Z]\.\d+(?:\.\d+){0,3})\s+([A-ZÀ-ỸĐA-Za-z].+)$")
@@ -85,10 +89,15 @@ def _classify_heading(
         }
 
     m_an = RE_ANNEX.match(text)
-    if m_an:
+    if m_an and (is_emphasized or m_an.group(2) is not None or len(text) <= 65):
         an_id = m_an.group(1).upper()
-        title_tail = (m_an.group(2) or "").strip()
-        title = f"Phụ lục {an_id}" + (f" – {title_tail}" if title_tail else "")
+        paren_note = (m_an.group(2) or "").strip()
+        title_tail = (m_an.group(3) or m_an.group(4) or "").strip()
+        title = f"Phụ lục {an_id}"
+        if paren_note:
+            title += f" ({paren_note})"
+        if title_tail:
+            title += f" – {title_tail}"
         return {
             "clause_no": an_id,
             "title": title,

@@ -14,25 +14,30 @@ from standardmd.io_utils import sha256_file
 
 # Nhận diện mã tiêu chuẩn thô (Python CHỈ xuất mã thô / candidate; KHÔNG triển khai lại
 # lightNormalizeCode — nguồn sự thật chuẩn hóa nằm ở TypeScript).
+# Dùng [ \t] thay cho \s để không bao giờ nối hai dòng khác nhau (vd "TCVN\nTCVN 14553-2:2025").
 RE_STANDARD_CODE = re.compile(
     r"\b("
     r"(?:TCVN|QCVN|TCXD|TCXDVN|TCN|TCCS|ISO(?:/IEC)?|IEC|ASTM|EN|BS|JIS|DIN|AASHTO|ACI|ASCE|AWS|API|ASME|NFPA|GB/T|GB)"
-    r"\s*(?:[A-Z]{1,4}\s+)?\d+(?:[.\-]\d+)*(?:\s*[:\-]\s*(?:19|20)\d{2})?"
-    r"(?:\s*/\s*(?:AMD|COR|SĐ|SD)\s*\d*(?:\s*[:\-]\s*(?:19|20)\d{2})?)?"
+    r"[ \t]*(?:(?!(?:TCVN|QCVN|TCXD|TCXDVN|TCN|TCCS|ISO|IEC|ASTM|EN|BS|JIS|DIN)\b)[A-Z]{1,4}[ \t]+)?\d+(?:[.\-]\d+)*(?:[ \t]*[:\-][ \t]*(?:19|20)\d{2})?"
+    r"(?:[ \t]*/[ \t]*(?:AMD|COR|SĐ|SD)[ \t]*\d*(?:[ \t]*[:\-][ \t]*(?:19|20)\d{2})?)?"
     r")",
     re.IGNORECASE,
 )
+
+_VI_PRIMARY_PREFIX_RE = re.compile(r"^(?:TCVN|QCVN|TCXD|TCXDVN|TCN|TCCS)\b", re.IGNORECASE)
+_INTL_EQUIV_PREFIX_RE = re.compile(r"^(?:ISO|IEC|EN|ASTM|BS|DIN|JIS|AASHTO|ACI|ASCE|GB)\b", re.IGNORECASE)
 
 RE_YEAR = re.compile(r"(?<!\d)((?:19[5-9]\d|20[0-4]\d))(?!\d)")
 
 _BOILERPLATE_TITLE_RE = re.compile(
     r"^(?:"
+    r"TCVN|QCVN|TCXD|TCXDVN|"
     r"TIÊU CHUẨN QUỐC GIA|TIEU CHUAN QUOC GIA|"
-    r"QUY CHUẨN KỸ THUẬT QUỐC GIA|QUY CHUAN KY THUAT QUOC GIA|"
+    r"QUY CHUẨN KỸ THUẬT QUỐC GIA|QUY CHUẨN KỸ THUẬT|QUY CHUAN KY THUAT QUOC GIA|"
     r"VIETNAM NATIONAL STANDARD|NATIONAL STANDARD|"
     r"INTERNATIONAL STANDARD|CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM|"
     r"ĐỘC LẬP\s*-\s*TỰ DO\s*-\s*HẠNH PHÚC|"
-    r"MỤC LỤC|CONTENTS|LỜI NÓI ĐẦU|FOREWORD|HÀ NỘI|HA NOI|"
+    r"XUẤT BẢN LẦN\s*\d+|MỤC LỤC|CONTENTS|LỜI NÓI ĐẦU|FOREWORD|HÀ NỘI|HA NOI|"
     r"BẢN QUYỀN|COPYRIGHT"
     r")\b",
     re.IGNORECASE,
@@ -130,11 +135,24 @@ def _extract_codes_from_text(text: str, source: str, page_index: int | None) -> 
     seen_keys: set[str] = set()
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     header_keys: set[str] = set()
+    header_vi_bases: set[str] = set()
+    header_has_intl = False
+
     if page_index == 1:
-        for ln in lines[:4]:
-            if len(ln) <= 60 and not _PROSE_REF_LINE_RE.search(ln):
+        for ln in lines[:6]:
+            if len(ln) <= 75 and not _PROSE_REF_LINE_RE.search(ln):
                 for m_hdr in RE_STANDARD_CODE.finditer(ln):
-                    header_keys.add(_raw_code_compare_key(m_hdr.group(1)))
+                    raw_hdr = re.sub(r"\s+", " ", m_hdr.group(1)).strip()
+                    hk = _raw_code_compare_key(raw_hdr)
+                    header_keys.add(hk)
+                    if _VI_PRIMARY_PREFIX_RE.match(raw_hdr):
+                        header_vi_bases.add(_raw_code_compare_key(_strip_trailing_year(raw_hdr)))
+                    elif _INTL_EQUIV_PREFIX_RE.match(raw_hdr):
+                        header_has_intl = True
+
+    # Tiêu chuẩn Việt Nam chấp nhận tiêu chuẩn quốc tế (TCVN ... + ISO ... ở đầu trang bìa):
+    # giữ mã Việt Nam làm mã chính (0.96), hạ mã quốc tế tương đương xuống 0.78 để không coi là xung đột.
+    demote_intl_header = len(header_vi_bases) == 1 and header_has_intl
 
     for m in RE_STANDARD_CODE.finditer(text):
         raw = re.sub(r"\s+", " ", m.group(1)).strip()
@@ -145,7 +163,10 @@ def _extract_codes_from_text(text: str, source: str, page_index: int | None) -> 
         if source == "filename":
             conf = 0.88
         elif page_index == 1 and key in header_keys:
-            conf = 0.96
+            if demote_intl_header and _INTL_EQUIV_PREFIX_RE.match(raw):
+                conf = 0.78
+            else:
+                conf = 0.96
         elif page_index == 1:
             conf = 0.70
         else:
@@ -209,7 +230,8 @@ def _extract_title_candidates(page_texts: list[tuple[int, str]], filename_stem: 
         for ln in lines:
             if len(ln) < 8 or len(ln) > 220:
                 continue
-            if _BOILERPLATE_TITLE_RE.match(ln):
+            compact_spaced = re.sub(r"(?<=\b[A-Za-zÀ-ỹĐđ])\s+(?=[A-Za-zÀ-ỹĐđ]\b)", "", ln)
+            if _BOILERPLATE_TITLE_RE.match(ln) or _BOILERPLATE_TITLE_RE.match(compact_spaced):
                 continue
             # Bỏ qua dòng chỉ chứa mã tiêu chuẩn hoặc số trang
             stripped_code = RE_STANDARD_CODE.sub("", ln).strip(" :-–—./()[]")
