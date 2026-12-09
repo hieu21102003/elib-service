@@ -128,12 +128,31 @@ export interface RetrieveStandardsExplain {
   };
 }
 
+export type StandardsChatMode = 'strict' | 'overview';
+
+export interface OverviewCatalogEntry {
+  standard_id: string;
+  code_display: string;
+  normalized_code: string;
+  year: number | null;
+  title_vi: string | null;
+  title_en: string | null;
+  lifecycle_status: DisplayStatus;
+  has_active_chunks: boolean;
+}
+
 export interface RetrieveStandardsResult {
   chunks: RetrievedStandardChunk[];
   direct: StandardDirectRefResult;
   signals: RetrieveStandardsSignals;
   clarificationStandards?: ClarificationStandardOption[];
   explain?: RetrieveStandardsExplain;
+  /** 'overview' = câu hỏi rộng/tổng quan nhiều tiêu chuẩn; mặc định 'strict'. */
+  mode?: StandardsChatMode;
+  /** Danh mục tiêu chuẩn khớp chủ đề (chỉ overview), đã lọc quyền. */
+  catalog?: OverviewCatalogEntry[];
+  /** Tổng số tiêu chuẩn trong phạm vi quyền truy cập (để nêu giới hạn kho). */
+  visibleStandardsCount?: number;
 }
 
 export interface RetrieveStandardsOptions {
@@ -244,6 +263,47 @@ export function detectStandardScopeIntent(question: string): boolean {
     return !RE_SCOPE_OTHER_TOPIC.test(q);
   }
   return /\bap dung (cho|doi voi)\b[^?.!]{0,80}\bnao\b/.test(q) && !RE_SCOPE_OTHER_TOPIC.test(q);
+}
+
+/** Chủ đề kỹ thuật cụ thể: có các từ này thì là câu hỏi strict, không phải tổng quan. */
+const RE_OVERVIEW_SPECIFIC_TOPIC =
+  /\b(yeu cau|thu nghiem|quy trinh|thong so|chi tieu|bang|cong thuc|pham vi ap dung|gia tri|gioi han|kich thuoc|do ben|muc \d|dieu \d|phu luc|bao nhieu|the nao|gom nhung buoc|quy dinh gi|noi dung chinh)\b/;
+
+/**
+ * Nhận diện ý hỏi tổng quan/khám phá danh mục: câu hỏi rộng về một lĩnh vực,
+ * không nêu mã tiêu chuẩn, mục hay yêu cầu kỹ thuật cụ thể.
+ * Ví dụ: "tiêu chuẩn về đường sắt", "các tiêu chuẩn liên quan đến cầu",
+ * "hệ thống tiêu chuẩn đường sắt", "liệt kê tiêu chuẩn về hầm",
+ * "tổng quan tiêu chuẩn tín hiệu", "tiêu chuẩn nào về tà vẹt?".
+ * Không cướp câu cụ thể: có mã, mục/phụ lục, hoặc chủ đề kỹ thuật cụ thể
+ * (yêu cầu/thử nghiệm/bảng/giá trị…) thì trả false để đi strict mode.
+ */
+export function detectStandardOverviewIntent(question: string): boolean {
+  const raw = question.normalize('NFC');
+  if (countDistinctStandardCodes(raw) > 0) return false;
+  const q = normalizeUnaccent(raw).toLowerCase().replace(/\s+/g, ' ').trim();
+  if (RE_OVERVIEW_SPECIFIC_TOPIC.test(q)) return false;
+  if (!/\b(tieu chuan|quy chuan)\b/.test(q)) return false;
+  const patterns = [
+    /^(cac |nhung |he thong |bo |danh muc |danh sach )?(tieu chuan|quy chuan)( ky thuat| quoc gia)? (ve|lien quan den|cho|trong linh vuc|doi voi)\b/,
+    /\b(he thong|tong quan|phan tang|cau truc) (cac )?(tieu chuan|quy chuan)\b/,
+    /\b(liet ke|danh sach|danh muc|ke ten) (cac )?(tieu chuan|quy chuan)\b/,
+    /\b(tieu chuan|quy chuan) nao\b[^?.!]{0,60}\b(ve|cho|lien quan)\b/,
+    /^(tieu chuan|quy chuan) [a-z0-9 ]{2,40}$/
+  ];
+  return patterns.some((re) => re.test(q));
+}
+
+/** Trích từ khóa chủ đề từ câu tổng quan để khớp danh mục (bỏ từ khung câu hỏi). */
+export function extractOverviewTopicTokens(question: string): string[] {
+  const stop = new Set([
+    'tieu', 'chuan', 'quy', 'ky', 'thuat', 'quoc', 'gia', 'cac', 'nhung', 'he',
+    'thong', 'bo', 'danh', 'muc', 'sach', 've', 'lien', 'quan', 'den', 'cho',
+    'trong', 'linh', 'vuc', 'doi', 'voi', 'tong', 'phan', 'tang', 'cau',
+    'truc', 'liet', 'ke', 'ten', 'nao', 'la', 'gi', 'co', 'khong'
+  ]);
+  const q = normalizeUnaccent(question.normalize('NFC')).toLowerCase();
+  return [...new Set(q.split(/[^a-z0-9]+/).filter((t) => t.length >= 2 && !stop.has(t)))];
 }
 
 /** Số mã tiêu chuẩn phân biệt được nêu trong câu hỏi (>1 = câu so sánh nhiều tiêu chuẩn). */
@@ -494,11 +554,16 @@ export async function retrieveStandards(
     opts.minCosine ?? floatFromEnv(env, 'STANDARDS_MIN_COSINE', DEFAULT_STANDARDS_MIN_COSINE);
   const highCosine =
     opts.highCosine ?? floatFromEnv(env, 'STANDARDS_HIGH_COSINE', DEFAULT_STANDARDS_HIGH_COSINE);
+  const mode: StandardsChatMode = detectStandardOverviewIntent(question) ? 'overview' : 'strict';
+  const isOverview = mode === 'overview';
+  // Overview cần ngữ cảnh rộng hơn (nhiều tiêu chuẩn) nhưng vẫn bounded.
   const maxChunks =
-    opts.maxChunks ?? intFromEnv(env, 'STANDARDS_CONTEXT_MAX_CHUNKS', DEFAULT_STANDARDS_CONTEXT_MAX_CHUNKS);
+    opts.maxChunks ??
+    intFromEnv(env, 'STANDARDS_CONTEXT_MAX_CHUNKS', isOverview ? 16 : DEFAULT_STANDARDS_CONTEXT_MAX_CHUNKS);
   const maxContextTokens =
     opts.maxContextTokens ??
-    intFromEnv(env, 'STANDARDS_CONTEXT_MAX_TOKENS', DEFAULT_STANDARDS_CONTEXT_MAX_TOKENS);
+    intFromEnv(env, 'STANDARDS_CONTEXT_MAX_TOKENS', isOverview ? 12000 : DEFAULT_STANDARDS_CONTEXT_MAX_TOKENS);
+  const candidateLimit = isOverview ? 60 : STANDARDS_CANDIDATE_LIMIT;
 
   const vis = visibleStandardContentsWhere(opts.user, 1, 's', { excludeStub: true });
   const activeCond = activeStandardChunksConditionSql('s', 'c');
@@ -720,7 +785,7 @@ export async function retrieveStandards(
       ...vis.params,
       opts.embedder.model,
       vecLiteral,
-      STANDARDS_CANDIDATE_LIMIT,
+      candidateLimit,
       ...(singleStandardId ? [singleStandardId] : [])
     ]
   );
@@ -766,7 +831,7 @@ export async function retrieveStandards(
         ...vis.params,
         ftsQuery,
         ftsRankNorm,
-        STANDARDS_CANDIDATE_LIMIT,
+        candidateLimit,
         ...(singleStandardId ? [singleStandardId] : [])
       ]
     );
@@ -841,7 +906,26 @@ export async function retrieveStandards(
     return a.row.position - b.row.position;
   });
 
-  const topHybrid = sortedHybrid.slice(0, topK);
+  // Overview: ưu tiên chunk phạm vi/front-matter và diversify theo tiêu chuẩn
+  // (tối đa 2 chunk/tiêu chuẩn ở vòng đầu) để một tiêu chuẩn không chiếm hết ngữ cảnh.
+  let orderedHybrid = sortedHybrid;
+  if (isOverview) {
+    const boosted = [...sortedHybrid].sort((a, b) => {
+      const boost = (e: CandidateEntry) =>
+        e.row.section_clause === '1' || e.row.section_role === 'foreword' ? 1.5 : 1;
+      return b.rrf * boost(b) - a.rrf * boost(a);
+    });
+    const perStd = new Map<string, number>();
+    const first: CandidateEntry[] = [];
+    const rest: CandidateEntry[] = [];
+    for (const e of boosted) {
+      const n = perStd.get(e.row.standard_id) ?? 0;
+      if (n < 2) { first.push(e); perStd.set(e.row.standard_id, n + 1); }
+      else rest.push(e);
+    }
+    orderedHybrid = [...first, ...rest];
+  }
+  const topHybrid = orderedHybrid.slice(0, isOverview ? Math.max(topK, 24) : topK);
 
   // Ghép direct lên đầu, khử trùng theo (standard_id, chunk_key), cắt tối đa 8 chunk / 6.000 token
   const selected: RetrievedStandardChunk[] = [];
@@ -936,7 +1020,9 @@ export async function retrieveStandards(
 
   // --- Bước 5: Tín hiệu độ tin cậy ---
   let confidence: RetrieveConfidence;
-  if (directResult.matched && directResult.exists) {
+  if (isOverview && selected.length > 0) {
+    confidence = maxCosine >= highCosine ? 'high' : 'medium';
+  } else if (directResult.matched && directResult.exists) {
     confidence = 'high';
   } else if (maxCosine < minCosine && ftsHitTokens === 0) {
     confidence = 'low';
@@ -956,8 +1042,40 @@ export async function retrieveStandards(
     }
   }
 
+  // Danh mục overview: tiêu chuẩn visible khớp từ khóa chủ đề ở mã/tên;
+  // không khớp tên nào thì lấy các tiêu chuẩn có chunk được chọn.
+  let catalog: OverviewCatalogEntry[] | undefined;
+  if (isOverview) {
+    await enrichLifecyclesForIds(opts.pool, visibleMeta, [...visibleMeta.keys()]);
+    const topicTokens = extractOverviewTopicTokens(question);
+    const selectedStdIds = new Set(selected.map((c) => c.standard_id));
+    const entries: OverviewCatalogEntry[] = [];
+    for (const m of visibleMeta.values()) {
+      const hay = normalizeUnaccent(
+        `${m.row.code_display} ${m.row.title_vi ?? ''} ${m.row.title_en ?? ''}`
+      ).toLowerCase();
+      const titleMatch =
+        topicTokens.length > 0 && topicTokens.every((t) => hay.includes(t));
+      if (titleMatch || selectedStdIds.has(m.row.id)) {
+        entries.push({
+          standard_id: m.row.id,
+          code_display: m.row.code_display,
+          normalized_code: m.row.normalized_code,
+          year: m.row.year,
+          title_vi: m.row.title_vi,
+          title_en: m.row.title_en,
+          lifecycle_status: m.lifecycle.displayStatus,
+          has_active_chunks: selectedStdIds.has(m.row.id)
+        });
+      }
+    }
+    catalog = entries.sort((a, b) => a.code_display.localeCompare(b.code_display));
+  }
+
   return {
     chunks: selected,
+    mode,
+    ...(catalog ? { catalog, visibleStandardsCount: visibleMeta.size } : {}),
     direct: directResult,
     signals: {
       maxCosine,
