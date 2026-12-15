@@ -189,6 +189,18 @@ function reconstructTitleBeforeLastRun(runs: PageLine['runs'], lastRun: PageLine
   return normalizeUnicode(parts.join('')).replace(/[.,·•…_\s-]+$/, '').trim();
 }
 
+const EMBEDDED_DOT_LEADER_NOISE_RE = /(?:\.{3,}|…{2,}|-{4,}|(?:\.\s+){3,})/;
+
+function stripEmbeddedDotLeaderNoise(titlePart: string): string {
+  const cleaned = titlePart.replace(/[.,·•…_\s-]+$/, '').trim();
+  const m = EMBEDDED_DOT_LEADER_NOISE_RE.exec(cleaned);
+  if (m && m.index > 0) {
+    const before = cleaned.slice(0, m.index).replace(/[.,·•…_\s-]+$/, '').trim();
+    if (before.length >= 2) return before;
+  }
+  return cleaned;
+}
+
 function extractEntryFromLine(
   line: PageLine,
   pageWidth: number
@@ -200,7 +212,7 @@ function extractEntryFromLine(
   // 1. Dòng có chấm dẫn (kể cả khi số trang dính sát chấm dẫn như "...9" hay "..21")
   const dotMatch = DOT_LEADER_LINE_RE.exec(text);
   if (dotMatch) {
-    const titlePart = dotMatch[1].replace(/[.,·•…_\s-]+$/, '').trim();
+    const titlePart = stripEmbeddedDotLeaderNoise(dotMatch[1]);
     const pageToken = dotMatch[2].trim();
     if (parsePageToken(pageToken) && isValidTocTitlePart(titlePart, pageToken, line, true)) {
       return { titlePart, pageToken, viaDotLeader: true };
@@ -222,7 +234,9 @@ function extractEntryFromLine(
       lastRun.x >= pageWidth * 0.78 && realGap >= Math.max(1.5, line.fontSize * 0.15);
 
     if (parsed && (isWideRightColumn || isNarrowRightMarginColumn)) {
-      const titlePart = reconstructTitleBeforeLastRun(line.runs, lastRun);
+      const titlePart = stripEmbeddedDotLeaderNoise(
+        reconstructTitleBeforeLastRun(line.runs, lastRun)
+      );
       if (isValidTocTitlePart(titlePart, lastToken, line, false)) {
         return { titlePart, pageToken: lastToken, viaDotLeader: false };
       }
@@ -232,7 +246,7 @@ function extractEntryFromLine(
   // 3. Fallback trường hợp không tách run riêng nhưng có >= 3 khoảng trắng trong rawText trước số trang
   const wideSpaceMatch = /^(.+?)\s{3,}([ivxlcdm]{1,7}|[A-Z]-\d{1,4}|\d{1,4})\s*$/i.exec(line.rawText);
   if (wideSpaceMatch) {
-    const titlePart = normalizeUnicode(wideSpaceMatch[1]).replace(/[.,·•…_\s-]+$/, '').trim();
+    const titlePart = stripEmbeddedDotLeaderNoise(normalizeUnicode(wideSpaceMatch[1]));
     const pageToken = wideSpaceMatch[2].trim();
     if (parsePageToken(pageToken) && isValidTocTitlePart(titlePart, pageToken, line, false)) {
       return {
@@ -247,7 +261,7 @@ function extractEntryFromLine(
   if (line.xEnd >= pageWidth * 0.8 && SIMPLE_TRAILING_PAGE_RE.test(text)) {
     const m = SIMPLE_TRAILING_PAGE_RE.exec(text);
     if (m) {
-      const titlePart = m[1].replace(/[.,·•…_\s-]+$/, '').trim();
+      const titlePart = stripEmbeddedDotLeaderNoise(m[1]);
       const pageToken = m[2].trim();
       if (
         STRUCTURAL_PREFIX_RE.test(titlePart) &&
@@ -589,6 +603,7 @@ function isLikelyContinuationOfPrevious(
 ): boolean {
   const curText = normalizeUnicode(currentLine.text);
   if (!curText || STRUCTURAL_PREFIX_RE.test(curText)) return false;
+  if (/(?:\.{3,}|-{4,}|(\p{L})\1{3,})/iu.test(curText)) return false;
   // Nếu dòng hiện tại là đầu của một tiêu đề lớn mới trước khi có số trang ở dòng dưới -> không ghép ngược
   if (nextTocLine) {
     const nextEntry = extractEntryFromLine(nextTocLine, 1000);
@@ -640,19 +655,13 @@ export function parsePrintedTocLines(pages: PageProfile[], tocPageNumbers: numbe
         let leftX = line.x;
 
         if (pendingLines.length > 0) {
-          // Chỉ ghép các dòng pending không phải group heading độc lập (trừ khi dòng hiện tại không có prefix)
+          // Không ghép dòng pending phía trên vào dòng mới đã tự có số hiệu cấu trúc (vd 7. không được dính vào 8.)
           const currentHasPrefix = STRUCTURAL_PREFIX_RE.test(extracted.titlePart);
-          const filteredPending = pendingLines.filter((pl) => {
-            const pText = normalizeUnicode(pl.text);
-            if (!currentHasPrefix) return true;
-            // Nếu dòng hiện tại đã có prefix (vd "1.2 ..."), tránh dính nhầm "Chương I" làm tiền tố của "Điều 1"
-            if (/^(?:Phần|Chương|Mục|Part|Chapter)\b/i.test(pText) && !/^(?:Điều|Mục|\d)/i.test(pText)) {
-              return false;
-            }
-            return true;
-          });
+          const filteredPending = currentHasPrefix ? [] : pendingLines;
           if (filteredPending.length > 0) {
-            titleParts = filteredPending.map((p) => normalizeUnicode(p.text));
+            titleParts = filteredPending.map((p) =>
+              stripEmbeddedDotLeaderNoise(normalizeUnicode(p.text))
+            );
             leftX = Math.min(leftX, ...filteredPending.map((p) => p.x));
           }
           pendingLines = [];
@@ -703,11 +712,15 @@ export function parsePrintedTocLines(pages: PageProfile[], tocPageNumbers: numbe
             prev.title = merged;
           }
         } else {
-          // Đưa vào buffer chờ dòng mang số trang phía dưới (tối đa 3 dòng)
-          if (text.length <= 160) {
-            pendingLines.push(line);
-            if (pendingLines.length > 3) {
-              pendingLines.shift();
+          // Đưa vào buffer chờ dòng mang số trang phía dưới; nếu gặp mục có số hiệu mới thì reset buffer để không gộp nhầm nhiều mục
+          if (text.length <= 160 && !/^[-.*_~<>·•…]+$/.test(text)) {
+            if (STRUCTURAL_PREFIX_RE.test(text)) {
+              pendingLines = [line];
+            } else if (!/(\p{L})\1{3,}/iu.test(text)) {
+              pendingLines.push(line);
+              if (pendingLines.length > 3) {
+                pendingLines.shift();
+              }
             }
           } else {
             pendingLines = [];

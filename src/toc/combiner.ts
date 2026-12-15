@@ -1,6 +1,7 @@
 import {
   clampConfidence,
   getComparisonTokens,
+  isGarbledTocTitle,
   normalizeUnicode,
   toComparisonKey,
   tokenOverlapScore,
@@ -813,6 +814,54 @@ export function combineTocSources(input: CombineInput): CombineOutput {
 
   if (ocrFallbackUsed === true && selectedNodes.length > 0) {
     flags.push('ocr_fallback');
+
+    const garbledCount = selectedNodes.filter((n) => isGarbledTocTitle(n.title)).length;
+    const garbledRatio = garbledCount / selectedNodes.length;
+    if (garbledRatio >= 0.7) {
+      flags.push('ocr_garbled_titles');
+      return {
+        status: 'needs_ocr',
+        strategy: 'none(needs_ocr)',
+        reason: `ocr_garbled_titles(${garbledCount}/${selectedNodes.length})`,
+        flags,
+        nodes: [],
+        suspiciousNodes: [],
+        filteredNoise,
+        crossCheck,
+        limitsApplied: { truncatedNodes: 0, truncatedTitles: 0, clampedDepths: 0, exceededAction: 'none' },
+      };
+    }
+    if (garbledCount >= 2 || garbledRatio >= 0.15) {
+      status = 'partial';
+      flags.push('ocr_garbled_titles');
+      const garbledNote = `ocr_garbled_titles(${garbledCount}/${selectedNodes.length})`;
+      reason = reason ? `${reason}; ${garbledNote}` : garbledNote;
+    }
+
+    if (strategy === 'printed_toc' && ocrTargetedPrintedToc === true) {
+      const level1Nums: number[] = [];
+      for (const n of selectedNodes) {
+        if (n.level !== 1) continue;
+        const m = /^(\d+)\.?\s+[\p{L}]/u.exec(normalizeUnicode(n.title));
+        if (!m) continue;
+        const num = Number.parseInt(m[1], 10);
+        if (Number.isInteger(num) && num >= 1 && num < 100) {
+          level1Nums.push(num);
+        }
+      }
+      const uniqueLevel1 = new Set(level1Nums);
+      if (uniqueLevel1.size >= 2) {
+        const minNum = Math.min(...uniqueLevel1);
+        const maxNum = Math.max(...uniqueLevel1);
+        const span = maxNum - minNum + 1;
+        if (span >= 6 && uniqueLevel1.size / span < 0.6) {
+          status = 'partial';
+          flags.push('ocr_incomplete_toc_sequence');
+          const seqNote = `ocr_incomplete_toc_sequence(${uniqueLevel1.size}/${span})`;
+          reason = reason ? `${reason}; ${seqNote}` : seqNote;
+        }
+      }
+    }
   }
 
   if (detectBilingualTwoColumn(pages)) {
