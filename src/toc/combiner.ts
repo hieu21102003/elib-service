@@ -840,26 +840,53 @@ export function combineTocSources(input: CombineInput): CombineOutput {
 
     if (strategy === 'printed_toc' && ocrTargetedPrintedToc === true) {
       const level1Nums: number[] = [];
+      const annexLetters: number[] = [];
       for (const n of selectedNodes) {
         if (n.level !== 1) continue;
-        const m = /^(\d+)\.?\s+[\p{L}]/u.exec(normalizeUnicode(n.title));
-        if (!m) continue;
-        const num = Number.parseInt(m[1], 10);
-        if (Number.isInteger(num) && num >= 1 && num < 100) {
-          level1Nums.push(num);
+        const normTitle = normalizeUnicode(n.title);
+        const mNum = /^(\d+)\.?\s+[\p{L}]/u.exec(normTitle);
+        if (mNum) {
+          const num = Number.parseInt(mNum[1], 10);
+          if (Number.isInteger(num) && num >= 1 && num < 100) {
+            level1Nums.push(num);
+          }
+          continue;
+        }
+        const mAnnex = /^(?:Phụ\s+lục|Annex|Appendix)\s+([A-Z])\b/i.exec(normTitle);
+        if (mAnnex) {
+          const code = mAnnex[1].toUpperCase().charCodeAt(0) - 65;
+          if (code >= 0 && code < 26) {
+            annexLetters.push(code);
+          }
         }
       }
+
       const uniqueLevel1 = new Set(level1Nums);
-      if (uniqueLevel1.size >= 2) {
+      let incompleteReason: string | null = null;
+      if (uniqueLevel1.size >= 1) {
         const minNum = Math.min(...uniqueLevel1);
         const maxNum = Math.max(...uniqueLevel1);
-        const span = maxNum - minNum + 1;
-        if (span >= 6 && uniqueLevel1.size / span < 0.6) {
-          status = 'partial';
-          flags.push('ocr_incomplete_toc_sequence');
-          const seqNote = `ocr_incomplete_toc_sequence(${uniqueLevel1.size}/${span})`;
-          reason = reason ? `${reason}; ${seqNote}` : seqNote;
+        if (minNum >= 3 || (maxNum >= 5 && uniqueLevel1.size / maxNum < 0.65)) {
+          incompleteReason = `ocr_incomplete_toc_sequence(nums=${uniqueLevel1.size}/${maxNum},min=${minNum})`;
         }
+      }
+
+      if (!incompleteReason) {
+        const uniqueAnnex = new Set(annexLetters);
+        if (uniqueAnnex.size >= 2) {
+          const minIdx = Math.min(...uniqueAnnex);
+          const maxIdx = Math.max(...uniqueAnnex);
+          const expectedFromA = maxIdx + 1;
+          if (minIdx >= 1 || (expectedFromA >= 4 && uniqueAnnex.size / expectedFromA < 0.65)) {
+            incompleteReason = `ocr_incomplete_toc_sequence(annex=${uniqueAnnex.size}/${expectedFromA},minIdx=${minIdx})`;
+          }
+        }
+      }
+
+      if (incompleteReason) {
+        status = 'partial';
+        flags.push('ocr_incomplete_toc_sequence');
+        reason = reason ? `${reason}; ${incompleteReason}` : incompleteReason;
       }
     }
   }

@@ -14,6 +14,11 @@ import {
   parseTesseractTsv,
   type OcrPageRunner,
 } from '../src/toc/ocr-engine.js';
+import {
+  cleanPgmDotLeadersBuffer,
+  encodePgmP5,
+  parsePgmP5,
+} from '../src/toc/pgm-dot-cleaner.js';
 import { evaluateOutline } from '../src/toc/sources/outline.js';
 import { extractPrintedToc } from '../src/toc/sources/printed-toc.js';
 import type { PageProfile, PrintedTocResult, TextRun } from '../src/toc/types.js';
@@ -628,5 +633,129 @@ describe('parseTesseractTsv & OCR fallback cho mục lục PDF scan', () => {
     });
     expect(resGapped.status).toBe('partial');
     expect(resGapped.flags).toContain('ocr_incomplete_toc_sequence');
+
+    // Case D: đúng case ảnh thực tế mất 1..5, chỉ còn [6, 8] + Phụ lục A, C, D -> partial + ocr_incomplete_toc_sequence
+    const missingHeadPrinted: PrintedTocResult = {
+      tocPages: [2],
+      rawEntriesCount: 5,
+      nodes: [
+        { title: '6. Yêu cầu đối với tài liệu khảo sát', level: 1, page_pdf: 7, sort: 1, source: 'printed_toc', confidence: 0.9 },
+        { title: '8. Đường viền và miền thấm dưới đáy công trình', level: 1, page_pdf: 8, sort: 2, source: 'printed_toc', confidence: 0.9 },
+        { title: 'Phụ lục A Tính toán thấm dưới đáy công trình', level: 1, page_pdf: 25, sort: 3, source: 'printed_toc', confidence: 0.9 },
+        { title: 'Phụ lục C Tính toán thấm vòng quanh trụ biên', level: 1, page_pdf: 45, sort: 4, source: 'printed_toc', confidence: 0.9 },
+        { title: 'Phụ lục D Kiểm tra độ bền thấm chung', level: 1, page_pdf: 47, sort: 5, source: 'printed_toc', confidence: 0.9 },
+      ],
+      offset: strongOffset,
+      suspiciousNodes: [],
+      isUsable: true,
+    };
+    const resMissingHead = combineTocSources({
+      pages: dummyPages,
+      outlineEval: emptyOutline,
+      printedToc: missingHeadPrinted,
+      bodyHeadings: null,
+      ocrFallbackUsed: true,
+      ocrTargetedPrintedToc: true,
+    });
+    expect(resMissingHead.status).toBe('partial');
+    expect(resMissingHead.flags).toContain('ocr_incomplete_toc_sequence');
+  });
+
+  it('11. cleanPgmDotLeadersBuffer xóa sạch dãy chấm dẫn (kể cả nghiêng & dính) nhưng bảo vệ 100% chữ, dấu tiếng Việt và số trang', () => {
+    const W = 600;
+    const H = 180;
+    const pixels = new Uint8Array(W * H).fill(255);
+
+    const fillRect = (x0: number, y0: number, rw: number, rh: number, val = 0) => {
+      for (let yy = y0; yy < y0 + rh; yy++) {
+        for (let xx = x0; xx < x0 + rw; xx++) {
+          pixels[yy * W + xx] = val;
+        }
+      }
+    };
+    const allWhite = (x0: number, y0: number, rw: number, rh: number): boolean => {
+      for (let yy = y0; yy < y0 + rh; yy++) {
+        for (let xx = x0; xx < x0 + rw; xx++) {
+          if (pixels[yy * W + xx] !== 255) return false;
+        }
+      }
+      return true;
+    };
+
+    // Dòng 1 (y ~ 40..66): "1." + chữ có dấu nặng dưới & dấu sắc trên + dãy 12 chấm nghiêng + số "41"
+    fillRect(20, 40, 8, 26, 20); // số '1'
+    fillRect(32, 62, 4, 4, 20); // dấu chấm đơn sau '1.'
+    fillRect(52, 46, 16, 20, 20); // thân chữ 'a'
+    fillRect(58, 69, 4, 4, 20); // dấu nặng phía dưới chữ 'a' (cách 3px)
+    fillRect(80, 46, 16, 20, 20); // thân chữ 'á'
+    fillRect(86, 39, 5, 4, 20); // dấu sắc phía trên chữ 'á' (cách 3px)
+
+    const chain1Dots: Array<{ x: number; y: number }> = [];
+    for (let k = 0; k < 12; k++) {
+      const dx = 130 + k * 16;
+      const dy = 60 + Math.floor(k / 3);
+      chain1Dots.push({ x: dx, y: dy });
+      fillRect(dx, dy, 4, 4, 40);
+    }
+
+    // Số trang "41" ở mép phải
+    fillRect(520, 40, 12, 26, 20);
+    fillRect(540, 40, 8, 26, 20);
+
+    // Dòng 2 (y ~ 110..136): thân chữ + 4 đoạn chấm dính ngang (18x4px cách nhau 10px) + số "60"
+    fillRect(20, 110, 40, 26, 20);
+    const chain2Bars: Array<{ x: number; y: number }> = [];
+    for (let k = 0; k < 4; k++) {
+      const dx = 140 + k * 28;
+      const dy = 130;
+      chain2Bars.push({ x: dx, y: dy });
+      fillRect(dx, dy, 18, 4, 30);
+    }
+    fillRect(520, 110, 24, 26, 20);
+
+    const rawPgm = encodePgmP5(W, H, pixels);
+    const res = cleanPgmDotLeadersBuffer(rawPgm, 250);
+
+    expect(res.erasedChains).toBe(2);
+    expect(res.erasedBlobs).toBe(16);
+
+    const parsed = parsePgmP5(res.buffer)!;
+    expect(parsed).not.toBeNull();
+
+    const checkRectDark = (x0: number, y0: number, rw: number, rh: number, maxVal = 50) => {
+      for (let yy = y0; yy < y0 + rh; yy++) {
+        for (let xx = x0; xx < x0 + rw; xx++) {
+          expect(parsed.pixels[yy * W + xx]).toBeLessThanOrEqual(maxVal);
+        }
+      }
+    };
+    const checkRectWhite = (x0: number, y0: number, rw: number, rh: number) => {
+      for (let yy = y0; yy < y0 + rh; yy++) {
+        for (let xx = x0; xx < x0 + rw; xx++) {
+          expect(parsed.pixels[yy * W + xx]).toBe(255);
+        }
+      }
+    };
+
+    // Bảo vệ 100% chữ, dấu chấm đơn, dấu nặng, dấu sắc, và số trang
+    expect(allWhite(58, 69, 4, 4)).toBe(false);
+    checkRectDark(20, 40, 8, 26);
+    checkRectDark(32, 62, 4, 4);
+    checkRectDark(52, 46, 16, 20);
+    checkRectDark(58, 69, 4, 4);
+    checkRectDark(80, 46, 16, 20);
+    checkRectDark(86, 39, 5, 4);
+    checkRectDark(520, 40, 12, 26);
+    checkRectDark(540, 40, 8, 26);
+    checkRectDark(20, 110, 40, 26);
+    checkRectDark(520, 110, 24, 26);
+
+    // Cả 2 dãy chấm dẫn bị xóa sạch về trắng 255
+    for (const d of chain1Dots) {
+      checkRectWhite(d.x, d.y, 4, 4);
+    }
+    for (const b of chain2Bars) {
+      checkRectWhite(b.x, b.y, 18, 4);
+    }
   });
 });

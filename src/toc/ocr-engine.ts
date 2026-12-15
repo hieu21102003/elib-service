@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { normalizeUnicode } from './normalize.js';
+import { cleanPgmDotLeadersBuffer } from './pgm-dot-cleaner.js';
 import type { TextRun } from './types.js';
 
 const MAX_STDOUT_BYTES = 4 * 1024 * 1024;
@@ -437,14 +438,14 @@ export function createCliOcrSession(opts: CliOcrEngineOptions = {}): {
     const t0 = performance.now();
     const dir = await ensureTempDir();
     const outPrefix = path.join(dir, `page-${pageNumber}-${++seq}`);
-    const pngPath = `${outPrefix}.png`;
+    const pgmPath = `${outPrefix}.pgm`;
 
     try {
       const renderTimeout = Math.max(1000, Math.floor(timeoutMs * 0.45));
       const renderRes = await spawnProcess(
         pdfToPpmBin,
         [
-          '-png',
+          '-gray',
           '-r',
           String(dpi),
           '-f',
@@ -459,32 +460,38 @@ export function createCliOcrSession(opts: CliOcrEngineOptions = {}): {
       );
 
       if (renderRes.exitCode !== 0) {
-        const detail = sanitizeStderr(renderRes.stderr, [pdfPath, dir, pngPath]);
+        const detail = sanitizeStderr(renderRes.stderr, [pdfPath, dir, pgmPath]);
         throw new OcrExecutionError(
           `pdftoppm thất bại ở trang ${pageNumber} (mã ${renderRes.exitCode})${detail ? `: ${detail}` : ''}`
         );
       }
 
-      const st = await stat(pngPath).catch(() => null);
+      const st = await stat(pgmPath).catch(() => null);
       if (!st || !st.isFile() || st.size === 0) {
-        throw new OcrExecutionError(`pdftoppm không tạo được ảnh PNG cho trang ${pageNumber}`);
+        throw new OcrExecutionError(`pdftoppm không tạo được ảnh PGM cho trang ${pageNumber}`);
+      }
+
+      const rawPgm = await readFile(pgmPath);
+      const cleanedPgm = cleanPgmDotLeadersBuffer(rawPgm, dpi);
+      if (cleanedPgm.erasedChains > 0) {
+        await writeFile(pgmPath, cleanedPgm.buffer);
       }
 
       const elapsedRender = Math.round(performance.now() - t0);
       const remainingTimeout = Math.max(1000, Math.floor(timeoutMs - elapsedRender));
       const ocrRes = await spawnProcess(
         tesseractBin,
-        [pngPath, 'stdout', '-l', lang, '--oem', '1', '--psm', '6', 'tsv'],
+        [pgmPath, 'stdout', '-l', lang, '--oem', '1', '--psm', '6', 'tsv'],
         remainingTimeout
       );
 
       if (ocrRes.exitCode !== 0) {
         if (isMissingLanguageStderr(ocrRes.stderr)) {
           throw new OcrNotAvailableError(
-            `Thiếu gói ngôn ngữ Tesseract "${lang}": ${sanitizeStderr(ocrRes.stderr, [pngPath, dir])}`
+            `Thiếu gói ngôn ngữ Tesseract "${lang}": ${sanitizeStderr(ocrRes.stderr, [pgmPath, dir])}`
           );
         }
-        const detail = sanitizeStderr(ocrRes.stderr, [pdfPath, dir, pngPath]);
+        const detail = sanitizeStderr(ocrRes.stderr, [pdfPath, dir, pgmPath]);
         throw new OcrExecutionError(
           `tesseract thất bại ở trang ${pageNumber} (mã ${ocrRes.exitCode})${detail ? `: ${detail}` : ''}`
         );
@@ -497,7 +504,7 @@ export function createCliOcrSession(opts: CliOcrEngineOptions = {}): {
         durationMs: Math.round(performance.now() - t0),
       };
     } finally {
-      await rm(pngPath, { force: true }).catch(() => undefined);
+      await rm(pgmPath, { force: true }).catch(() => undefined);
     }
   };
 
