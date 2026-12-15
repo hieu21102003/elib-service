@@ -283,3 +283,46 @@ export function tokenOverlapScore(a: string, b: string): number {
   }
   return (2 * inter) / (tokensA.size + tokensB.size);
 }
+
+const GARBLED_REPEAT_RE = /(\p{L})\1{3,}/iu;
+const GARBLED_DOT_RUN_RE = /(?:\.{3,}|-{4,})/;
+const GARBLED_CHAOS_RE =
+  /(?:\d{8,}|[a-zA-Z]{2,}\d{3,}[a-zA-Z]{2,}|(?:[a-zA-Z][.:;<>¿!]){3,})/;
+const ASCII_CONSONANTS_ONLY_RE = /^[bcdfghjklmnpqrstvwxz]{5,}$/;
+const NON_ASCII_ACCENT_FLIP_RE = /\p{Ll}(?=[^\x00-\x7F])\p{Lu}|[^\x00-\x7F]\p{Lu}\p{Ll}/u;
+const MULTI_CASE_FLIP_RE = /(?:\p{Ll}\p{Lu}|\p{Lu}\p{Ll})/gu;
+const SHORT_CORRUPT_CAMEL_RE = /^[a-z][A-Z][a-z]{2,4}$/;
+const INTERNAL_NOISE_PUNCT_RE = /^\p{L}+[.,;:!?\\¿<>]+\p{L}+/u;
+
+/**
+ * Phát hiện tiêu đề mục lục còn dính rác OCR (ảo giác chấm dẫn, chữ lặp vô nghĩa, lỗi case/ký tự).
+ */
+export function isGarbledTocTitle(rawTitle: string): boolean {
+  const title = normalizeUnicode(rawTitle);
+  if (!title) return true;
+  if (GARBLED_REPEAT_RE.test(title)) return true;
+  if (GARBLED_DOT_RUN_RE.test(title)) return true;
+  if (GARBLED_CHAOS_RE.test(title)) return true;
+
+  const tokens = title.split(/\s+/).filter(Boolean);
+  let badTokens = 0;
+  for (const tok of tokens) {
+    const stripped = tok.replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, '');
+    if (!stripped) continue;
+
+    const multiCaseCount = stripped.match(MULTI_CASE_FLIP_RE)?.length ?? 0;
+    const hasBadCase =
+      (stripped.length >= 3 && NON_ASCII_ACCENT_FLIP_RE.test(stripped)) ||
+      (stripped.length >= 4 && multiCaseCount >= 3) ||
+      SHORT_CORRUPT_CAMEL_RE.test(stripped);
+    const hasInternalNoisePunct = INTERNAL_NOISE_PUNCT_RE.test(stripped);
+    const isAllCaps = stripped === stripped.toUpperCase() && stripped !== stripped.toLowerCase();
+    const isLongConsonantOnly =
+      !isAllCaps && ASCII_CONSONANTS_ONLY_RE.test(stripped.toLowerCase());
+
+    if (hasBadCase || hasInternalNoisePunct || isLongConsonantOnly) {
+      badTokens++;
+    }
+  }
+  return badTokens >= 2;
+}

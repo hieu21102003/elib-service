@@ -132,7 +132,7 @@ export interface AppConfig {
   tocOcrTesseractPath: string;
   /** Ngôn ngữ Tesseract (TOC_OCR_LANG, mặc định 'vie+eng'). */
   tocOcrLang: string;
-  /** Độ phân giải render trang PDF sang PNG khi OCR, clamp 150..300 (TOC_OCR_DPI, mặc định 200). */
+  /** Độ phân giải render trang PDF sang PNG khi OCR, clamp 150..300 (TOC_OCR_DPI, mặc định 250). */
   tocOcrDpi: number;
   /** Số trang đầu quét tìm trang Mục lục in khi OCR (TOC_OCR_FRONT_PAGES, mặc định 10). */
   tocOcrFrontPages: number;
@@ -202,7 +202,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     tocOcrPdfToPpmPath: env.TOC_OCR_PDFTOPPM_PATH?.trim() || 'pdftoppm',
     tocOcrTesseractPath: env.TOC_OCR_TESSERACT_PATH?.trim() || 'tesseract',
     tocOcrLang: env.TOC_OCR_LANG?.trim() || 'vie+eng',
-    tocOcrDpi: Math.max(150, Math.min(300, intFromEnv('TOC_OCR_DPI', 200))),
+    tocOcrDpi: Math.max(150, Math.min(300, intFromEnv('TOC_OCR_DPI', 250))),
     tocOcrFrontPages: intFromEnv('TOC_OCR_FRONT_PAGES', 10),
     tocOcrMaxBodyPages: intFromEnv('TOC_OCR_MAX_BODY_PAGES', 60),
     tocOcrPageTimeoutMs: intFromEnv('TOC_OCR_PAGE_TIMEOUT_MS', 15000),

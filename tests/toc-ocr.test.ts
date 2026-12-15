@@ -5,13 +5,18 @@ import { PDFDict, PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { QpdfRunner } from '../src/previews/qpdf.js';
 import { LocalDiskStorage } from '../src/storage/local-disk.js';
+import { combineTocSources } from '../src/toc/combiner.js';
 import { extractPdfToc } from '../src/toc/extractor.js';
+import { buildPageLines } from '../src/toc/line-builder.js';
+import { isGarbledTocTitle } from '../src/toc/normalize.js';
 import {
   OcrNotAvailableError,
   parseTesseractTsv,
   type OcrPageRunner,
 } from '../src/toc/ocr-engine.js';
-import type { TextRun } from '../src/toc/types.js';
+import { evaluateOutline } from '../src/toc/sources/outline.js';
+import { extractPrintedToc } from '../src/toc/sources/printed-toc.js';
+import type { PageProfile, PrintedTocResult, TextRun } from '../src/toc/types.js';
 import { TOC_ALGORITHM_VERSION } from '../src/toc/version.js';
 import { makeRc4EncryptedPdf } from './helpers/encrypted-pdf.js';
 
@@ -424,5 +429,204 @@ describe('parseTesseractTsv & OCR fallback cho mục lục PDF scan', () => {
     expect(usedPath).not.toBe(path.resolve(encPath));
     expect(usedPath.startsWith(path.join(storageRoot, 'tmp'))).toBe(true);
     expect(await readdir(path.join(storageRoot, 'tmp'))).toEqual([]);
+  });
+
+  it('8. parseTesseractTsv lọc sạch ảo giác chấm dẫn thực tế và giữ nguyên chữ + số trang', () => {
+    const tsv = [
+      'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
+      '1\t1\t0\t0\t0\t0\t0\t0\t2066\t2922\t-1\t',
+      // Dòng 2: dẫn................-. -> tách giữ "dẫn", loại rác chấm dẫn ghép và số hỗn loạn
+      '5\t1\t1\t1\t1\t1\t200\t400\t40\t32\t95\t2.',
+      '5\t1\t1\t1\t1\t2\t255\t400\t120\t32\t92\tTài',
+      '5\t1\t1\t1\t1\t3\t390\t400\t100\t32\t91\tliệu',
+      '5\t1\t1\t1\t1\t4\t505\t400\t110\t32\t91\tviện',
+      '5\t1\t1\t1\t1\t5\t630\t400\t350\t32\t45\tdẫn................-.',
+      '5\t1\t1\t1\t1\t6\t1000\t400\t450\t32\t40\tcsvvvvsirrrrrrtrrrrrrrrrrrrrrr',
+      '5\t1\t1\t1\t1\t7\t1480\t400\t300\t32\t25\ts:s:s<<;s¿3:s4i326522524256',
+      '5\t1\t1\t1\t1\t8\t1820\t400\t30\t32\t93\t7',
+      // Dòng 9 & 10: trình...................Ossettttztr -> giữ "trình", loại Ossettttztr & ssscseeierirrrrr
+      '5\t1\t1\t2\t1\t1\t200\t520\t40\t32\t94\t9.',
+      '5\t1\t1\t2\t1\t2\t255\t520\t180\t32\t92\tTính',
+      '5\t1\t1\t2\t1\t3\t450\t520\t160\t32\t91\ttoán',
+      '5\t1\t1\t2\t1\t4\t625\t520\t160\t32\t91\tthấm',
+      '5\t1\t1\t2\t1\t5\t800\t520\t600\t32\t38\ttrình...................Ossettttztr',
+      '5\t1\t1\t2\t1\t6\t1420\t520\t320\t32\t35\tssscseeierirrrrrrrrrrrerreeece',
+      '5\t1\t1\t2\t1\t7\t1820\t520\t45\t32\t92\t11',
+    ].join('\n');
+
+    const runs = parseTesseractTsv(tsv, 595, 842, 250);
+    const texts = runs.map((r) => r.text);
+    expect(texts).toEqual(['2.', 'Tài', 'liệu', 'viện', 'dẫn', '7', '9.', 'Tính', 'toán', 'thấm', 'trình', '11']);
+  });
+
+  it('9. extractPrintedToc không gộp nhầm mục 7 vào mục 8 và cắt sạch chấm dẫn lẫn rác ở mục 9', () => {
+    const mkGoodProfile = (pageNumber: number, runs: TextRun[]): PageProfile => {
+      const { lines, isMultiColumn } = buildPageLines({
+        pageNumber,
+        pageWidth: 595,
+        pageHeight: 842,
+        runs,
+      });
+      const text = lines.map((l) => l.text).join('\n');
+      return {
+        pageNumber,
+        width: 595,
+        height: 842,
+        charCount: text.length,
+        nonSpaceCharCount: text.replace(/\s+/g, '').length,
+        quality: 'good',
+        qualityScore: 1,
+        needsOcr: false,
+        reasons: [],
+        hasImageOps: true,
+        isMultiColumn,
+        lines,
+      };
+    };
+
+    const tocPage = mkGoodProfile(2, [
+      makeOcrRun('Mục lục', 70, 760, 14),
+      ...makeTocLineRuns('1. Phạm vi áp dụng', '3', 710),
+      ...makeTocLineRuns('2. Tài liệu viện dẫn', '7', 685),
+      // Mục 7 mất số trang đứng ngay trên mục 8 có số trang -> không được gộp mục 7 vào mục 8
+      makeOcrRun('7. Yêu cầu về trường hợp tính toán', 70, 660, 11),
+      makeOcrRun('-----', 310, 660, 11),
+      makeOcrRun('8. Đường viền và miền thấm dưới đáy công trình', 70, 635, 11),
+      makeOcrRun('.............................', 330, 635, 11, { width: 150 }),
+      makeOcrRun('8', 505, 635, 11, { width: 18 }),
+      // Mục 9 dính chấm dẫn + rác trước số trang
+      makeOcrRun('9. Tính toán thấm dưới đáy công trình...................---- sssc', 70, 610, 11, { width: 410 }),
+      makeOcrRun('11', 505, 610, 11, { width: 20 }),
+    ]);
+
+    const bodyPages = [
+      mkGoodProfile(1, [makeOcrRun('TIÊU CHUẨN QUỐC GIA TCVN 9143:2022', 120, 700, 14)]),
+      tocPage,
+      mkGoodProfile(3, [makeOcrRun('Lời nói đầu', 220, 720, 13), makeOcrRun('Tiêu chuẩn thay thế TCVN 9143:2012.', 70, 670, 11)]),
+      mkGoodProfile(4, [makeOcrRun('1. Phạm vi áp dụng', 70, 720, 12), makeOcrRun('Tiêu chuẩn này quy định tính toán thấm.', 70, 680, 11)]),
+      mkGoodProfile(8, [makeOcrRun('2. Tài liệu viện dẫn', 70, 720, 12), makeOcrRun('Các tài liệu viện dẫn cần thiết.', 70, 680, 11)]),
+      mkGoodProfile(9, [makeOcrRun('8. Đường viền và miền thấm dưới đáy công trình', 70, 720, 12), makeOcrRun('Miền thấm được giới hạn.', 70, 680, 11)]),
+      mkGoodProfile(12, [makeOcrRun('9. Tính toán thấm dưới đáy công trình', 70, 720, 12), makeOcrRun('Nội dung tính toán thấm.', 70, 680, 11)]),
+    ];
+    for (let pn = 5; pn <= 7; pn++) {
+      bodyPages.splice(pn - 1, 0, mkGoodProfile(pn, [makeOcrRun('Nội dung quy định kỹ thuật của tiêu chuẩn.', 70, 700, 11)]));
+    }
+    for (let pn = 10; pn <= 11; pn++) {
+      bodyPages.splice(pn - 1, 0, mkGoodProfile(pn, [makeOcrRun('Nội dung quy định kỹ thuật của tiêu chuẩn.', 70, 700, 11)]));
+    }
+
+    const printed = extractPrintedToc(bodyPages, [2]);
+    expect(printed.isUsable).toBe(true);
+    expect(printed.nodes.map((n) => [n.title, n.page_pdf])).toEqual([
+      ['1. Phạm vi áp dụng', 4],
+      ['2. Tài liệu viện dẫn', 8],
+      ['8. Đường viền và miền thấm dưới đáy công trình', 9],
+      ['9. Tính toán thấm dưới đáy công trình', 12],
+    ]);
+  });
+
+  it('10. Chốt bảo vệ OCR: chặn status ok khi tiêu đề dính rác hoặc hổng dãy số mục cấp 1', () => {
+    expect(isGarbledTocTitle('2. Tài liệu viện dẫn csvvvvsirrrrrtrrrrr')).toBe(true);
+    expect(isGarbledTocTitle('10. Tính toán thấm HỢIT,VÀ cOng trình')).toBe(true);
+    expect(isGarbledTocTitle('9. Tính toán thấm dưới đáy công trình')).toBe(false);
+
+    const dummyPages: PageProfile[] = Array.from({ length: 30 }, (_, i) => ({
+      pageNumber: i + 1,
+      width: 595,
+      height: 842,
+      charCount: i < 5 ? 100 : 0,
+      nonSpaceCharCount: i < 5 ? 80 : 0,
+      quality: i < 5 ? 'good' : 'image_only',
+      qualityScore: i < 5 ? 1 : 0,
+      needsOcr: i >= 5,
+      reasons: [],
+      hasImageOps: true,
+      isMultiColumn: false,
+      lines: [],
+    }));
+    const emptyOutline = evaluateOutline([], dummyPages.length, dummyPages);
+    const strongOffset: PrintedTocResult['offset'] = {
+      primaryOffset: 1,
+      confidence: 0.9,
+      anchorsTested: 4,
+      anchorsMatched: 4,
+      anchorsConsistent: 4,
+      piecewiseOffsets: [],
+      romanOffset: null,
+      romanConfidence: 0,
+      samples: [],
+    };
+
+    // Case A: 2/5 tiêu đề dính rác -> hạ từ ok về partial + flag ocr_garbled_titles
+    const mixedGarbledPrinted: PrintedTocResult = {
+      tocPages: [2],
+      rawEntriesCount: 5,
+      nodes: [
+        { title: '1. Phạm vi áp dụng', level: 1, page_pdf: 4, sort: 1, source: 'printed_toc', confidence: 0.9 },
+        { title: '2. Tài liệu viện dẫn csvvvvsirrrrr', level: 1, page_pdf: 8, sort: 2, source: 'printed_toc', confidence: 0.9 },
+        { title: '3. Thuật ngữ và định nghĩa', level: 1, page_pdf: 9, sort: 3, source: 'printed_toc', confidence: 0.9 },
+        { title: '4. Ký hiệu ssscseeierirrrrr', level: 1, page_pdf: 10, sort: 4, source: 'printed_toc', confidence: 0.9 },
+        { title: '5. Yêu cầu chung', level: 1, page_pdf: 11, sort: 5, source: 'printed_toc', confidence: 0.9 },
+      ],
+      offset: strongOffset,
+      suspiciousNodes: [],
+      isUsable: true,
+    };
+    const resMixed = combineTocSources({
+      pages: dummyPages,
+      outlineEval: emptyOutline,
+      printedToc: mixedGarbledPrinted,
+      bodyHeadings: null,
+      ocrFallbackUsed: true,
+      ocrTargetedPrintedToc: true,
+    });
+    expect(resMixed.status).toBe('partial');
+    expect(resMixed.flags).toContain('ocr_garbled_titles');
+
+    // Case B: >= 70% tiêu đề rác -> ép về needs_ocr + nodes rỗng
+    const mostlyGarbledPrinted: PrintedTocResult = {
+      ...mixedGarbledPrinted,
+      nodes: [
+        { title: '2. Tài liệu csvvvvsirrrrr', level: 1, page_pdf: 8, sort: 1, source: 'printed_toc', confidence: 0.9 },
+        { title: '7. Yêu cầu ---- ssscseeierirrrrr', level: 1, page_pdf: 9, sort: 2, source: 'printed_toc', confidence: 0.9 },
+        { title: '10. Tính toán Ossettttztr', level: 1, page_pdf: 26, sort: 3, source: 'printed_toc', confidence: 0.9 },
+      ],
+    };
+    const resMostly = combineTocSources({
+      pages: dummyPages,
+      outlineEval: emptyOutline,
+      printedToc: mostlyGarbledPrinted,
+      bodyHeadings: null,
+      ocrFallbackUsed: true,
+      ocrTargetedPrintedToc: true,
+    });
+    expect(resMostly.status).toBe('needs_ocr');
+    expect(resMostly.nodes).toEqual([]);
+    expect(resMostly.flags).toContain('ocr_garbled_titles');
+
+    // Case C: tiêu đề sạch nhưng hổng dãy số cấp 1 [2, 7, 9, 10] (4/9 < 60%) -> partial + ocr_incomplete_toc_sequence
+    const gappedPrinted: PrintedTocResult = {
+      tocPages: [2],
+      rawEntriesCount: 4,
+      nodes: [
+        { title: '2. Tài liệu viện dẫn', level: 1, page_pdf: 8, sort: 1, source: 'printed_toc', confidence: 0.9 },
+        { title: '7. Trường hợp tính toán', level: 1, page_pdf: 9, sort: 2, source: 'printed_toc', confidence: 0.9 },
+        { title: '9. Tính toán thấm dưới đáy công trình', level: 1, page_pdf: 12, sort: 3, source: 'printed_toc', confidence: 0.9 },
+        { title: '10. Đường viền thấm ở vai công trình', level: 1, page_pdf: 26, sort: 4, source: 'printed_toc', confidence: 0.9 },
+      ],
+      offset: strongOffset,
+      suspiciousNodes: [],
+      isUsable: true,
+    };
+    const resGapped = combineTocSources({
+      pages: dummyPages,
+      outlineEval: emptyOutline,
+      printedToc: gappedPrinted,
+      bodyHeadings: null,
+      ocrFallbackUsed: true,
+      ocrTargetedPrintedToc: true,
+    });
+    expect(resGapped.status).toBe('partial');
+    expect(resGapped.flags).toContain('ocr_incomplete_toc_sequence');
   });
 });

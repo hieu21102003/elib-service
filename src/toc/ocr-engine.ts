@@ -7,10 +7,22 @@ import type { TextRun } from './types.js';
 
 const MAX_STDOUT_BYTES = 4 * 1024 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
-const DEFAULT_DPI = 200;
+const DEFAULT_DPI = 250;
 const MIN_DPI = 150;
 const MAX_DPI = 300;
 const DEFAULT_LANG = 'vie+eng';
+
+const PURE_DOT_LEADER_RE = /^[.…·•_-]{2,}$/;
+const SHORT_ARABIC_PAGE_RE = /^\d{1,4}$/;
+const SHORT_ROMAN_PAGE_RE = /^[ivxlcdm]{1,7}$/i;
+const SHORT_TOC_LABEL_RE = /^(?:\d+(?:\.\d+)*\.?|[A-Z]\.\d+(?:\.\d+)*\.?)$/;
+const VIETNAMESE_CHAR_RE =
+  /[àáâãèéêìíòóôõùúýăđĩũơưạ-ỹÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝĂĐĨŨƠƯẠ-Ỹ]/;
+const REPEATED_FOUR_LETTERS_RE = /(\p{L})\1{3,}/iu;
+const CHAOTIC_ALNUM_NOISE_RE =
+  /(?:\d{8,}|[a-zA-Z]{2,}\d{3,}[a-zA-Z]{2,}|(?:[a-zA-Z][.:;<>¿!]){3,})/;
+const LSTM_DOT_NOISE_CHAR_RE = /[rsvectxzmi1l.,\-_]/gi;
+const GLUED_DOT_LEADER_RE = /^(.+?\p{L}[^.…-]*)(?:\.{3,}|…{2,}|-{4,})(.*)$/u;
 
 export class OcrNotAvailableError extends Error {
   constructor(message = 'Công cụ OCR cục bộ (pdftoppm/tesseract) hoặc gói ngôn ngữ chưa sẵn sàng') {
@@ -103,6 +115,67 @@ function medianNumber(values: number[]): number {
 }
 
 /**
+ * Tách phần tiêu đề (và số trang nếu dính sát) khỏi chuỗi bị Tesseract dính liền với dãy chấm dẫn
+ * (vd "trình...................Ossettttztr" -> prefix "trình", "trình........12" -> prefix "trình" + "12").
+ */
+export function stripGluedDotLeaderNoise(
+  rawText: string
+): { prefix: string; trailingPage: string | null } | null {
+  const norm = normalizeUnicode(rawText);
+  if (!norm) return null;
+  const m = GLUED_DOT_LEADER_RE.exec(norm);
+  if (!m) return null;
+  const prefix = m[1].replace(/[.,·•…_\s-]+$/, '').trim();
+  if (!prefix) return null;
+  const tail = m[2].replace(/^[.,·•…_\s-]+|[.,·•…_\s-]+$/g, '').trim();
+  const trailingPage =
+    SHORT_ARABIC_PAGE_RE.test(tail) || SHORT_ROMAN_PAGE_RE.test(tail) ? tail : null;
+  return { prefix, trailingPage };
+}
+
+/**
+ * Nhận diện token rác do Tesseract LSTM ảo giác từ dãy chấm dẫn dài hoặc độ tin cậy quá thấp.
+ */
+export function isOcrHallucinationToken(rawText: string, conf: number): boolean {
+  const text = normalizeUnicode(rawText);
+  if (!text) return true;
+
+  if (
+    PURE_DOT_LEADER_RE.test(text) ||
+    SHORT_ARABIC_PAGE_RE.test(text) ||
+    SHORT_ROMAN_PAGE_RE.test(text)
+  ) {
+    return false;
+  }
+
+  if (REPEATED_FOUR_LETTERS_RE.test(text)) return true;
+  if (CHAOTIC_ALNUM_NOISE_RE.test(text)) return true;
+  if (text.length >= 10 && /(?:[0-9]{4,}[a-zA-Z]|[a-zA-Z][0-9]{4,})/.test(text)) {
+    return true;
+  }
+
+  const hasViet = VIETNAMESE_CHAR_RE.test(text);
+  if (text.length >= 7 && !hasViet && Number.isFinite(conf) && conf >= 0 && conf < 65) {
+    const noiseChars = text.match(LSTM_DOT_NOISE_CHAR_RE)?.length ?? 0;
+    if (noiseChars / text.length >= 0.7) {
+      return true;
+    }
+  }
+
+  if (
+    Number.isFinite(conf) &&
+    conf >= 0 &&
+    conf < 30 &&
+    !hasViet &&
+    !SHORT_TOC_LABEL_RE.test(text)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Chuyển kết quả Tesseract TSV sang danh sách `TextRun` hệ tọa độ PDF (bottom-up points).
  * Gom y theo line của Tesseract để tránh gãy dòng khi trang scan bị nghiêng nhẹ.
  */
@@ -160,15 +233,38 @@ export function parseTesseractTsv(
     if (!text) continue;
 
     const conf = Number.parseFloat(cols[10]);
-    if (Number.isFinite(conf) && conf >= 0 && conf < 15 && !/[\p{L}\p{N}.…·•]/u.test(text)) {
-      continue;
-    }
-
     if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(w) || !Number.isFinite(h)) {
       continue;
     }
 
     const lineKey = `${cols[2]}:${cols[3]}:${cols[4]}`;
+    const glued = stripGluedDotLeaderNoise(text);
+    if (glued) {
+      const totalLen = Math.max(1, text.length);
+      const prefixW = Math.max(1, Math.round(w * (glued.prefix.length / totalLen)));
+      if (!isOcrHallucinationToken(glued.prefix, Math.max(conf, 40))) {
+        words.push({ lineKey, left, top, w: prefixW, h, conf, text: glued.prefix });
+      }
+      if (glued.trailingPage) {
+        const pageW = Math.max(1, Math.round(w * (glued.trailingPage.length / totalLen)));
+        const pageLeft = left + Math.max(0, w - pageW);
+        words.push({
+          lineKey,
+          left: pageLeft,
+          top,
+          w: pageW,
+          h,
+          conf,
+          text: glued.trailingPage,
+        });
+      }
+      continue;
+    }
+
+    if (isOcrHallucinationToken(text, conf)) {
+      continue;
+    }
+
     words.push({ lineKey, left, top, w, h, conf, text });
   }
 
