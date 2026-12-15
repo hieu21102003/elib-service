@@ -1,12 +1,15 @@
 import os from 'node:os';
 import path from 'node:path';
+import { evaluateOcrPrintedTocQuality } from './combiner.js';
 import { markRepeatedHeadersFooters } from './headers-footers.js';
 import { buildPageLines } from './line-builder.js';
 import {
   createCliOcrSession,
+  normalizeOcrLineText,
   OcrExecutionError,
   OcrNotAvailableError,
   OcrTimeoutError,
+  type OcrPageRunOptions,
   type OcrPageRunner,
 } from './ocr-engine.js';
 import type { LoadedPdfData } from './pdf-loader.js';
@@ -27,10 +30,13 @@ export interface OcrFallbackOptions {
   tesseractPath?: string;
   lang?: string;
   dpi?: number;
+  bodyDpi?: number;
   frontScanPages?: number;
   maxBodyPages?: number;
   pageTimeoutMs?: number;
   deadlineMs?: number;
+  concurrency?: number;
+  preferBodyHeadings?: boolean;
   runner?: OcrPageRunner;
   createTempPath?: () => Promise<string>;
   discardTemp?: (tempPath: string) => Promise<void>;
@@ -48,8 +54,9 @@ export interface OcrFallbackResult {
 }
 
 const DEFAULT_FRONT_SCAN_PAGES = 10;
-const DEFAULT_MAX_BODY_PAGES = 60;
+const DEFAULT_MAX_BODY_PAGES = 150;
 const DEFAULT_PAGE_TIMEOUT_MS = 15_000;
+const DEFAULT_CONCURRENCY = 2;
 const DEADLINE_BUFFER_MS = 4_000;
 const MAX_CANDIDATE_OFFSETS = 4;
 const MAX_ANCHOR_OCR_PAGES = 16;
@@ -86,6 +93,11 @@ function applyOcrRunsToPage(page: PageProfile, runs: TextRun[]): void {
     pageHeight: page.height,
     runs,
   });
+  for (const line of lines) {
+    const norm = normalizeOcrLineText(line.text);
+    line.text = norm;
+    line.normalizedText = norm;
+  }
   const assembledPageText = lines.map((l) => l.text).join('\n');
   const nonSpaceCharCount = assembledPageText.replace(/\s+/g, '').length;
   const qualityAssessment = assessPageTextQuality(assembledPageText, page.hasImageOps);
@@ -214,6 +226,11 @@ export async function runTocOcrFallback(
   );
   const maxBodyPages = Math.max(1, opts.maxBodyPages ?? DEFAULT_MAX_BODY_PAGES);
   const pageTimeoutMs = Math.max(1000, opts.pageTimeoutMs ?? DEFAULT_PAGE_TIMEOUT_MS);
+  const concurrency = Math.max(1, Math.min(8, Math.round(opts.concurrency ?? DEFAULT_CONCURRENCY)));
+  const tocDpi = opts.dpi !== undefined && Number.isFinite(opts.dpi) ? opts.dpi : 250;
+  const bodyDpi = Math.max(150, Math.min(300, Math.round(opts.bodyDpi ?? Math.min(tocDpi, 200))));
+  const bodyRunOpts: OcrPageRunOptions = { dpi: bodyDpi, cleanDotLeaders: false };
+  const tocRunOpts: OcrPageRunOptions = { dpi: tocDpi, cleanDotLeaders: true };
 
   let tempParentDir: string | undefined;
   let session: ReturnType<typeof createCliOcrSession> | null = null;
@@ -245,7 +262,10 @@ export async function runTocOcrFallback(
   let stopReason: string | undefined;
   const ocrAttemptedPages = new Set<number>();
 
-  const ocrSinglePage = async (pageNum: number): Promise<'ok' | 'skipped' | 'stopped' | 'unavailable'> => {
+  const ocrSinglePage = async (
+    pageNum: number,
+    runOpts?: OcrPageRunOptions
+  ): Promise<'ok' | 'skipped' | 'stopped' | 'unavailable'> => {
     const page = loaded.pages[pageNum - 1];
     if (!page || ocrAttemptedPages.has(pageNum) || page.quality === 'good') {
       return 'skipped';
@@ -270,7 +290,8 @@ export async function runTocOcrFallback(
         pageNum,
         page.width,
         page.height,
-        effectiveTimeout
+        effectiveTimeout,
+        runOpts
       );
       applyOcrRunsToPage(page, res.runs);
       ocrPagesProcessed++;
@@ -288,12 +309,51 @@ export async function runTocOcrFallback(
     }
   };
 
+  const ocrPagesBatch = async (
+    pageNumbers: number[],
+    workerLimit: number,
+    runOpts?: OcrPageRunOptions
+  ): Promise<number[]> => {
+    const seen = new Set<number>();
+    const queue: number[] = [];
+    for (const pn of pageNumbers) {
+      if (seen.has(pn)) continue;
+      seen.add(pn);
+      const p = loaded.pages[pn - 1];
+      if (!p || ocrAttemptedPages.has(pn) || p.quality === 'good') continue;
+      queue.push(pn);
+    }
+    if (queue.length === 0) return [];
+
+    const okPages: number[] = [];
+    const workersCount = Math.max(1, Math.min(workerLimit, queue.length));
+    let cursor = 0;
+
+    const runWorker = async (): Promise<void> => {
+      while (!ocrUnavailable && !stopped) {
+        const idx = cursor++;
+        if (idx >= queue.length) break;
+        const pn = queue[idx];
+        const status = await ocrSinglePage(pn, runOpts);
+        if (status === 'ok') {
+          okPages.push(pn);
+        }
+        if (status === 'unavailable' || status === 'stopped') {
+          break;
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: workersCount }, () => runWorker()));
+    return okPages;
+  };
+
   try {
     let tocPages: number[] = [];
 
     // Pha 1: Quét nhanh các trang đầu (dừng sớm ngay sau khi hết khối Mục lục)
     for (let pn = 1; pn <= frontScanPages; pn++) {
-      const status = await ocrSinglePage(pn);
+      const status = await ocrSinglePage(pn, tocRunOpts);
       if (status === 'unavailable' || status === 'stopped') break;
       if (status === 'ok' || loaded.pages[pn - 1]?.quality === 'good') {
         refreshHeadersFooters(loaded.pages);
@@ -308,7 +368,7 @@ export async function runTocOcrFallback(
     if (!ocrUnavailable && !stopped && tocPages.length === 0 && totalPages > frontScanPages) {
       const backStart = Math.max(frontScanPages + 1, totalPages - 3);
       for (let pn = backStart; pn <= totalPages; pn++) {
-        const status = await ocrSinglePage(pn);
+        const status = await ocrSinglePage(pn, tocRunOpts);
         if (status === 'unavailable' || status === 'stopped') break;
         if (status === 'ok' || loaded.pages[pn - 1]?.quality === 'good') {
           refreshHeadersFooters(loaded.pages);
@@ -321,6 +381,7 @@ export async function runTocOcrFallback(
     }
 
     let printedToc: PrintedTocResult = emptyPrintedTocResult('no_printed_toc_pages');
+    let ocrTargetedPrintedToc = false;
 
     // Pha 2: Targeted Anchor OCR khi tìm thấy trang Mục lục in
     if (!ocrUnavailable && !stopped && tocPages.length > 0) {
@@ -358,17 +419,12 @@ export async function runTocOcrFallback(
               ? poolForProbe
               : [poolForProbe[0], poolForProbe[Math.floor(poolForProbe.length / 2)]];
 
-          const newProbePages = new Set<number>();
-          for (const pa of probeAnchors) {
-            if (anchorOcrCount >= MAX_ANCHOR_OCR_PAGES) break;
-            const targetPdf = pa.printedNumeric + candOff;
-            const st = await ocrSinglePage(targetPdf);
-            if (st === 'ok') {
-              anchorOcrCount++;
-              newProbePages.add(targetPdf);
-            }
-            if (st === 'unavailable' || st === 'stopped') break;
-          }
+          const probeTargets = probeAnchors
+            .map((pa) => pa.printedNumeric + candOff)
+            .slice(0, Math.max(0, MAX_ANCHOR_OCR_PAGES - anchorOcrCount));
+          const okProbePages = await ocrPagesBatch(probeTargets, concurrency, bodyRunOpts);
+          anchorOcrCount += okProbePages.length;
+          const newProbePages = new Set<number>(okProbePages);
 
           if (ocrUnavailable || stopped) break;
 
@@ -388,28 +444,39 @@ export async function runTocOcrFallback(
 
           if (confirmedCandidate) {
             const confirmedOffset = probeOffset.primaryOffset!;
+            const confirmTargets: number[] = [];
             for (const anchor of targetAnchors) {
-              if (ocrUnavailable || stopped || anchorOcrCount >= MAX_ANCHOR_OCR_PAGES) break;
               const targetPdf = anchor.printedNumeric + confirmedOffset;
               if (targetPdf < 1 || targetPdf > totalPages || tocPageSet.has(targetPdf)) continue;
-              const st = await ocrSinglePage(targetPdf);
-              if (st === 'ok') anchorOcrCount++;
-              if (st === 'unavailable' || st === 'stopped') break;
+              confirmTargets.push(targetPdf);
             }
+            const remainingBudget = Math.max(0, MAX_ANCHOR_OCR_PAGES - anchorOcrCount);
+            const okConfirmPages = await ocrPagesBatch(
+              confirmTargets.slice(0, remainingBudget),
+              concurrency,
+              bodyRunOpts
+            );
+            anchorOcrCount += okConfirmPages.length;
 
             if (!ocrUnavailable && !stopped && romanAnchors.length > 0) {
               const romanBase = Math.max(1, Math.min(...tocPages) + tocPages.length - 1);
               const upperBound = confirmedOffset > 0 ? Math.min(totalPages, confirmedOffset) : totalPages;
+              const romanTargets: number[] = [];
               for (const ra of romanAnchors) {
-                if (ocrUnavailable || stopped || anchorOcrCount >= MAX_ANCHOR_OCR_PAGES) break;
                 const guessedPdf =
                   probeOffset.romanOffset !== null
                     ? ra.printedNumeric + probeOffset.romanOffset
                     : romanBase + ra.printedNumeric;
                 if (guessedPdf < 1 || guessedPdf > upperBound || tocPageSet.has(guessedPdf)) continue;
-                const st = await ocrSinglePage(guessedPdf);
-                if (st === 'ok') anchorOcrCount++;
+                romanTargets.push(guessedPdf);
               }
+              const romanBudget = Math.max(0, MAX_ANCHOR_OCR_PAGES - anchorOcrCount);
+              const okRomanPages = await ocrPagesBatch(
+                romanTargets.slice(0, romanBudget),
+                concurrency,
+                bodyRunOpts
+              );
+              anchorOcrCount += okRomanPages.length;
             }
             break;
           }
@@ -421,7 +488,8 @@ export async function runTocOcrFallback(
         printedToc = extractPrintedToc(loaded.pages, tocPages, {
           onlyCountGoodTargetPages: true,
         });
-        if (printedToc.isUsable) {
+        const printedQuality = evaluateOcrPrintedTocQuality(printedToc);
+        if (!opts.preferBodyHeadings && printedQuality.isReliable) {
           return {
             ocrAttempted: true,
             ocrUnavailable: false,
@@ -436,22 +504,30 @@ export async function runTocOcrFallback(
       }
     }
 
-    // Pha 3: Fallback toàn văn cho PDF scan KHÔNG có Mục lục in tin cậy (chỉ chạy khi <= maxBodyPages)
+    // Pha 3: Fallback toàn văn song song cho PDF scan không có Mục lục in tin cậy đầy đủ
     if (!ocrUnavailable && !stopped) {
       if (totalPages > maxBodyPages) {
         stopReason = stopReason ?? 'exceeds_max_body_pages';
+        ocrTargetedPrintedToc = printedToc.isUsable;
       } else {
+        const remainingPages: number[] = [];
         for (let pn = 1; pn <= totalPages; pn++) {
           const page = loaded.pages[pn - 1];
           if (!page || !page.needsOcr || ocrAttemptedPages.has(pn)) continue;
-          const status = await ocrSinglePage(pn);
-          if (status === 'unavailable' || status === 'stopped') break;
+          remainingPages.push(pn);
         }
+        await ocrPagesBatch(remainingPages, concurrency, bodyRunOpts);
         if (!ocrUnavailable && ocrPagesProcessed > 0) {
           refreshHeadersFooters(loaded.pages);
-          const refreshedTocPages = detectPrintedTocPages(loaded.pages);
-          if (refreshedTocPages.length > 0) {
-            tocPages = refreshedTocPages;
+          if (tocPages.length === 0) {
+            const refreshedTocPages = detectPrintedTocPages(loaded.pages);
+            if (refreshedTocPages.length > 0) {
+              tocPages = refreshedTocPages;
+              printedToc = extractPrintedToc(loaded.pages, tocPages, {
+                onlyCountGoodTargetPages: false,
+              });
+            }
+          } else if (!printedToc.isUsable) {
             printedToc = extractPrintedToc(loaded.pages, tocPages, {
               onlyCountGoodTargetPages: false,
             });
@@ -463,7 +539,7 @@ export async function runTocOcrFallback(
     return {
       ocrAttempted: true,
       ocrUnavailable,
-      ocrTargetedPrintedToc: false,
+      ocrTargetedPrintedToc,
       ocrPagesProcessed,
       ocrMs: Math.round(performance.now() - t0),
       tocPages,

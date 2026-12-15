@@ -522,6 +522,111 @@ function isNonHeadingDiagramImagePage(page: PageProfile): boolean {
   return !hasHeadingLikeLine;
 }
 
+export interface OcrPrintedTocQuality {
+  garbledCount: number;
+  garbledRatio: number;
+  hasGarbledIssue: boolean;
+  incompleteSequenceReason: string | null;
+  pageRegressionCount: number;
+  strongOffset: boolean;
+  isReliable: boolean;
+}
+
+/**
+ * Đánh giá chất lượng Mục lục in trích từ OCR (rác LSTM, hổng dãy số mục cấp 1/Phụ lục, lùi trang, độ tin cậy offset).
+ */
+export function evaluateOcrPrintedTocQuality(printedToc: PrintedTocResult): OcrPrintedTocQuality {
+  const nodes = printedToc.nodes;
+  const garbledCount = nodes.filter((n) => isGarbledTocTitle(n.title)).length;
+  const garbledRatio = nodes.length > 0 ? garbledCount / nodes.length : 0;
+  const hasGarbledIssue = garbledCount >= 2 || garbledRatio >= 0.15;
+
+  const level1Nums: number[] = [];
+  const annexLetters: number[] = [];
+  for (const n of nodes) {
+    if (n.level !== 1) continue;
+    const normTitle = normalizeUnicode(n.title);
+    const mNum = /^(\d+)\.?\s+[\p{L}]/u.exec(normTitle);
+    if (mNum) {
+      const num = Number.parseInt(mNum[1], 10);
+      if (Number.isInteger(num) && num >= 1 && num < 100) {
+        level1Nums.push(num);
+      }
+      continue;
+    }
+    const mAnnex = /^(?:Phụ\s+lục|Annex|Appendix)\s+([A-Z])\b/i.exec(normTitle);
+    if (mAnnex) {
+      const code = mAnnex[1].toUpperCase().charCodeAt(0) - 65;
+      if (code >= 0 && code < 26) {
+        annexLetters.push(code);
+      }
+    }
+  }
+
+  const uniqueLevel1 = new Set(level1Nums);
+  let incompleteSequenceReason: string | null = null;
+  if (uniqueLevel1.size >= 1) {
+    const minNum = Math.min(...uniqueLevel1);
+    const maxNum = Math.max(...uniqueLevel1);
+    if (minNum >= 3 || (maxNum >= 5 && uniqueLevel1.size / maxNum < 0.65)) {
+      incompleteSequenceReason = `ocr_incomplete_toc_sequence(nums=${uniqueLevel1.size}/${maxNum},min=${minNum})`;
+    }
+  }
+
+  if (!incompleteSequenceReason) {
+    const uniqueAnnex = new Set(annexLetters);
+    if (uniqueAnnex.size >= 2) {
+      const minIdx = Math.min(...uniqueAnnex);
+      const maxIdx = Math.max(...uniqueAnnex);
+      const expectedFromA = maxIdx + 1;
+      if (minIdx >= 1 || (expectedFromA >= 4 && uniqueAnnex.size / expectedFromA < 0.65)) {
+        incompleteSequenceReason = `ocr_incomplete_toc_sequence(annex=${uniqueAnnex.size}/${expectedFromA},minIdx=${minIdx})`;
+      }
+    }
+  }
+
+  let pageRegressionCount = 0;
+  for (let i = 1; i < nodes.length; i++) {
+    if (nodes[i].page_pdf < nodes[i - 1].page_pdf) {
+      pageRegressionCount++;
+    }
+  }
+
+  const strongOffset =
+    printedToc.offset.primaryOffset !== null &&
+    printedToc.offset.anchorsMatched >= 2 &&
+    printedToc.offset.anchorsConsistent >= 2 &&
+    printedToc.offset.confidence >= 0.65;
+
+  const isReliable =
+    printedToc.isUsable &&
+    nodes.length >= 2 &&
+    strongOffset &&
+    pageRegressionCount === 0 &&
+    !hasGarbledIssue &&
+    incompleteSequenceReason === null;
+
+  return {
+    garbledCount,
+    garbledRatio,
+    hasGarbledIssue,
+    incompleteSequenceReason,
+    pageRegressionCount,
+    strongOffset,
+    isReliable,
+  };
+}
+
+function isSparseOcrDiagramOrFormulaPage(page: PageProfile): boolean {
+  if (page.nonSpaceCharCount >= 250) return false;
+  const hasHeadingLikeLine = page.lines.some((l) => {
+    if (l.isHeaderFooter) return false;
+    const t = normalizeUnicode(l.text);
+    return TRAILING_PAGE_HEADING_RE.test(t) || /^\d+(?:\.\d+)*\.?\s+[\p{Lu}]/u.test(t);
+  });
+  return !hasHeadingLikeLine;
+}
+
 const BILINGUAL_TWO_COL_HEADING_RE = /^(\d+(?:\.\d+)*)\.?\s+\S.{2,90}\s+\1\.?\s+[A-Za-z]/;
 
 function detectBilingualTwoColumn(pages: PageProfile[]): boolean {
@@ -652,6 +757,21 @@ export function combineTocSources(input: CombineInput): CombineOutput {
   let reason: string | undefined;
   let crossCheck: CrossCheckSummary | null = null;
 
+  const bodyNodes = bodyHeadings?.nodes ?? [];
+  const bodyGarbledRatio =
+    bodyNodes.length > 0
+      ? bodyNodes.filter((n) => isGarbledTocTitle(n.title)).length / bodyNodes.length
+      : 1;
+  const bodyIsCleanAndViable = bodyNodes.length >= 2 && bodyGarbledRatio < 0.35;
+  const printedQuality = printedToc.isUsable ? evaluateOcrPrintedTocQuality(printedToc) : null;
+  const preferBodyOverPrintedAfterOcr =
+    ocrFallbackUsed === true &&
+    ocrTargetedPrintedToc === false &&
+    bodyIsCleanAndViable &&
+    (!printedToc.isUsable ||
+      !printedQuality?.isReliable ||
+      (validTextPageRatio >= 0.5 && bodyNodes.length >= printedToc.nodes.length));
+
   if (outlineEval.isUsable) {
     const outlineMaxDepth = Math.max(1, ...outlineEval.nodes.map((n) => n.level));
     const outlineSpan = Math.max(1, outlineEval.maxPageCovered - outlineEval.minPageCovered + 1);
@@ -737,7 +857,7 @@ export function combineTocSources(input: CombineInput): CombineOutput {
         reason = `outline_low_coverage_vs_printed_toc(${outlineCoverageVsPrinted})`;
       }
     }
-  } else if (printedToc.isUsable) {
+  } else if (printedToc.isUsable && !preferBodyOverPrintedAfterOcr) {
     strategy = 'printed_toc';
     selectedNodes = printedToc.nodes;
     if (bodyHeadings && bodyHeadings.nodes.length >= 2) {
@@ -751,12 +871,26 @@ export function combineTocSources(input: CombineInput): CombineOutput {
     }
   } else if (bodyHeadings && bodyHeadings.nodes.length >= 2) {
     strategy = 'body_headings';
-    selectedNodes = bodyHeadings.nodes;
+    if (printedToc.isUsable) {
+      crossCheck = crossCheckNodes(bodyHeadings.nodes, printedToc.nodes, 'printed_toc', {
+        appliedOffset: printedToc.offset.primaryOffset,
+      });
+      selectedNodes = boostMatchedConfidence(bodyHeadings.nodes, printedToc.nodes);
+      if (!printedQuality?.isReliable) {
+        flags.push('ocr_body_headings_fallback');
+      }
+    } else {
+      selectedNodes = bodyHeadings.nodes;
+      if (ocrFallbackUsed === true && ocrTargetedPrintedToc === false && printedToc.tocPages.length > 0) {
+        flags.push('ocr_body_headings_fallback');
+      }
+    }
     if (needsOcrCount > 0) {
+      const isFullOcrPhase3 = ocrFallbackUsed === true && ocrTargetedPrintedToc === false && !ocrStopReason;
       const skippedPages = pages.filter((p) => p.needsOcr);
       const needsOcrRatio = totalPages > 0 ? needsOcrCount / totalPages : 0;
-      const lastHeadingPage = bodyHeadings.nodes.reduce((m, n) => Math.max(m, n.page_pdf), 0);
-      const firstHeadingPage = bodyHeadings.nodes.reduce(
+      const lastHeadingPage = selectedNodes.reduce((m, n) => Math.max(m, n.page_pdf), 0);
+      const firstHeadingPage = selectedNodes.reduce(
         (m, n) => Math.min(m, n.page_pdf),
         totalPages
       );
@@ -771,14 +905,15 @@ export function combineTocSources(input: CombineInput): CombineOutput {
           trailingCount++;
         } else if (isCoverOrFrontMatterImagePage(sp, firstHeadingPage)) {
           coverCount++;
-        } else if (isNonHeadingDiagramImagePage(sp)) {
+        } else if (isNonHeadingDiagramImagePage(sp) || (isFullOcrPhase3 && isSparseOcrDiagramOrFormulaPage(sp))) {
           diagramImageCount++;
         } else {
           substantiveCount++;
         }
       }
 
-      if (substantiveCount === 0 && needsOcrRatio <= 0.25) {
+      const maxAllowedRatio = isFullOcrPhase3 ? 0.2 : 0.25;
+      if (substantiveCount === 0 && needsOcrRatio <= maxAllowedRatio) {
         if (trailingCount > 0) flags.push('trailing_non_heading_ocr_page');
         if (coverCount > 0) flags.push('cover_image_page_skipped');
         if (diagramImageCount > 0) flags.push('minor_image_pages_skipped');
@@ -839,50 +974,7 @@ export function combineTocSources(input: CombineInput): CombineOutput {
     }
 
     if (strategy === 'printed_toc' && ocrTargetedPrintedToc === true) {
-      const level1Nums: number[] = [];
-      const annexLetters: number[] = [];
-      for (const n of selectedNodes) {
-        if (n.level !== 1) continue;
-        const normTitle = normalizeUnicode(n.title);
-        const mNum = /^(\d+)\.?\s+[\p{L}]/u.exec(normTitle);
-        if (mNum) {
-          const num = Number.parseInt(mNum[1], 10);
-          if (Number.isInteger(num) && num >= 1 && num < 100) {
-            level1Nums.push(num);
-          }
-          continue;
-        }
-        const mAnnex = /^(?:Phụ\s+lục|Annex|Appendix)\s+([A-Z])\b/i.exec(normTitle);
-        if (mAnnex) {
-          const code = mAnnex[1].toUpperCase().charCodeAt(0) - 65;
-          if (code >= 0 && code < 26) {
-            annexLetters.push(code);
-          }
-        }
-      }
-
-      const uniqueLevel1 = new Set(level1Nums);
-      let incompleteReason: string | null = null;
-      if (uniqueLevel1.size >= 1) {
-        const minNum = Math.min(...uniqueLevel1);
-        const maxNum = Math.max(...uniqueLevel1);
-        if (minNum >= 3 || (maxNum >= 5 && uniqueLevel1.size / maxNum < 0.65)) {
-          incompleteReason = `ocr_incomplete_toc_sequence(nums=${uniqueLevel1.size}/${maxNum},min=${minNum})`;
-        }
-      }
-
-      if (!incompleteReason) {
-        const uniqueAnnex = new Set(annexLetters);
-        if (uniqueAnnex.size >= 2) {
-          const minIdx = Math.min(...uniqueAnnex);
-          const maxIdx = Math.max(...uniqueAnnex);
-          const expectedFromA = maxIdx + 1;
-          if (minIdx >= 1 || (expectedFromA >= 4 && uniqueAnnex.size / expectedFromA < 0.65)) {
-            incompleteReason = `ocr_incomplete_toc_sequence(annex=${uniqueAnnex.size}/${expectedFromA},minIdx=${minIdx})`;
-          }
-        }
-      }
-
+      const incompleteReason = (printedQuality ?? evaluateOcrPrintedTocQuality(printedToc)).incompleteSequenceReason;
       if (incompleteReason) {
         status = 'partial';
         flags.push('ocr_incomplete_toc_sequence');

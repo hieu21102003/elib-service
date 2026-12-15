@@ -161,6 +161,8 @@ export async function processTocFile(
           frontScanPages: cfg.tocOcrFrontPages,
           maxBodyPages: cfg.tocOcrMaxBodyPages,
           pageTimeoutMs: cfg.tocOcrPageTimeoutMs,
+          concurrency: cfg.tocOcrConcurrency,
+          preferBodyHeadings: cfg.tocOcrPreferBodyHeadings,
           deadlineMs: deadline,
           runner: opts?.ocrPageRunner,
         },
