@@ -124,6 +124,22 @@ export interface AppConfig {
   tocMaxFileMb: number;
   /** Chỉ tự động trích xuất mục lục cho file gắn tiêu chuẩn (TOC_STANDARDS_ONLY, mặc định true). */
   tocStandardsOnly: boolean;
+  /** Bật OCR cục bộ dự phòng (pdftoppm + tesseract) cho PDF scan không có text layer (TOC_OCR_ENABLED, mặc định true). */
+  tocOcrEnabled: boolean;
+  /** Đường dẫn binary pdftoppm của Poppler (TOC_OCR_PDFTOPPM_PATH, mặc định 'pdftoppm'). */
+  tocOcrPdfToPpmPath: string;
+  /** Đường dẫn binary tesseract (TOC_OCR_TESSERACT_PATH, mặc định 'tesseract'). */
+  tocOcrTesseractPath: string;
+  /** Ngôn ngữ Tesseract (TOC_OCR_LANG, mặc định 'vie+eng'). */
+  tocOcrLang: string;
+  /** Độ phân giải render trang PDF sang PNG khi OCR, clamp 150..300 (TOC_OCR_DPI, mặc định 200). */
+  tocOcrDpi: number;
+  /** Số trang đầu quét tìm trang Mục lục in khi OCR (TOC_OCR_FRONT_PAGES, mặc định 10). */
+  tocOcrFrontPages: number;
+  /** Trần số trang tối đa cho phép OCR toàn văn nếu không có trang Mục lục in (TOC_OCR_MAX_BODY_PAGES, mặc định 60). */
+  tocOcrMaxBodyPages: number;
+  /** Timeout OCR tối đa cho mỗi trang PDF, ms (TOC_OCR_PAGE_TIMEOUT_MS, mặc định 15000). */
+  tocOcrPageTimeoutMs: number;
   /** Bật/tắt widget trợ lý pháp luật ở frontend (LEGAL_WIDGET_ENABLED, mặc định false). */
   legalWidgetEnabled: boolean;
   /** Các user_type được phép dùng widget (LEGAL_WIDGET_ALLOWED_USER_TYPES, mặc định ['internal']). */
@@ -182,6 +198,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     tocFileTimeoutMs: intFromEnv('TOC_FILE_TIMEOUT_MS', 120000),
     tocMaxFileMb: intFromEnv('TOC_MAX_FILE_MB', 50),
     tocStandardsOnly: boolFromEnv('TOC_STANDARDS_ONLY', true),
+    tocOcrEnabled: boolFromEnv('TOC_OCR_ENABLED', true),
+    tocOcrPdfToPpmPath: env.TOC_OCR_PDFTOPPM_PATH?.trim() || 'pdftoppm',
+    tocOcrTesseractPath: env.TOC_OCR_TESSERACT_PATH?.trim() || 'tesseract',
+    tocOcrLang: env.TOC_OCR_LANG?.trim() || 'vie+eng',
+    tocOcrDpi: Math.max(150, Math.min(300, intFromEnv('TOC_OCR_DPI', 200))),
+    tocOcrFrontPages: intFromEnv('TOC_OCR_FRONT_PAGES', 10),
+    tocOcrMaxBodyPages: intFromEnv('TOC_OCR_MAX_BODY_PAGES', 60),
+    tocOcrPageTimeoutMs: intFromEnv('TOC_OCR_PAGE_TIMEOUT_MS', 15000),
     legalWidgetEnabled: legalWidget.enabled,
     legalWidgetAllowedUserTypes: legalWidget.allowedUserTypes,
     legalDailyLimitPerUser: legalWidget.dailyLimit,

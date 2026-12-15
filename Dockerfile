@@ -18,9 +18,9 @@ RUN npm run build
 FROM node:22-slim AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
-# wget cho HEALTHCHECK bên dưới; qpdf để giải mã/cắt trang preview cho PDF mã hóa (user password rỗng).
+# wget cho HEALTHCHECK bên dưới; qpdf để giải mã/cắt trang preview; poppler-utils + tesseract-ocr (vie+eng) cho OCR fallback mục lục PDF scan.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends wget qpdf \
+  && apt-get install -y --no-install-recommends wget qpdf poppler-utils tesseract-ocr tesseract-ocr-vie tesseract-ocr-eng \
   && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
 # Cài dependency production + tsx để chạy được các script quản trị trong container:

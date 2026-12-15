@@ -5,6 +5,7 @@ import {
 } from '../previews/qpdf.js';
 import { combineTocSources } from './combiner.js';
 import { markRepeatedHeadersFooters } from './headers-footers.js';
+import { runTocOcrFallback, type OcrFallbackOptions } from './ocr-fallback.js';
 import { loadPdfDocument, type LoadPdfOptions } from './pdf-loader.js';
 import { extractBodyHeadings } from './sources/body-headings.js';
 import { evaluateOutline } from './sources/outline.js';
@@ -20,6 +21,7 @@ import { TOC_ALGORITHM_VERSION, TOC_SCHEMA_VERSION } from './version.js';
 export interface ExtractPdfTocOptions extends LoadPdfOptions {
   limits?: Partial<TocLimits>;
   runBodyCrossCheck?: boolean;
+  ocr?: OcrFallbackOptions;
 }
 
 function buildUnsupportedPayload(reason: string): TocAutoPayload {
@@ -119,13 +121,60 @@ export async function extractPdfToc(
       }
 
       const limits: TocLimits = { ...DEFAULT_TOC_LIMITS, ...(opts.limits ?? {}) };
-      const combined = combineTocSources({
+      const initialCombined = combineTocSources({
         pages: loaded.pages,
         outlineEval,
         printedToc,
         bodyHeadings,
         limits,
       });
+
+      const initialNeedsOcrPages = loaded.pages
+        .filter((p) => p.needsOcr)
+        .map((p) => p.pageNumber);
+
+      let combined = initialCombined;
+      let finalPrintedToc = printedToc;
+      let ocrMs: number | undefined;
+      let ocrPagesProcessed: number | undefined;
+      const extraFlags: string[] = [];
+
+      const shouldRunOcrFallback =
+        opts.ocr?.enabled === true &&
+        !outlineEval.isUsable &&
+        loaded.totalPages > 0 &&
+        (initialCombined.status === 'needs_ocr' ||
+          (initialCombined.status === 'failed' && initialNeedsOcrPages.length > 0));
+
+      if (shouldRunOcrFallback) {
+        const ocrRes = await runTocOcrFallback(loaded, {
+          ...opts.ocr!,
+          createTempPath: opts.ocr?.createTempPath ?? opts.createTempPath,
+          discardTemp: opts.ocr?.discardTemp ?? opts.discardTemp,
+        });
+        ocrMs = ocrRes.ocrMs;
+        ocrPagesProcessed = ocrRes.ocrPagesProcessed;
+
+        if (ocrRes.ocrUnavailable) {
+          extraFlags.push('ocr_unavailable');
+        } else if (ocrRes.ocrPagesProcessed > 0) {
+          finalPrintedToc = ocrRes.printedToc;
+          let ocrBodyHeadings = bodyHeadings;
+          if (!finalPrintedToc.isUsable) {
+            ocrBodyHeadings = extractBodyHeadings(loaded.pages, ocrRes.tocPages);
+          }
+          combined = combineTocSources({
+            pages: loaded.pages,
+            outlineEval,
+            printedToc: finalPrintedToc,
+            bodyHeadings: ocrBodyHeadings,
+            limits,
+            ocrFallbackUsed: true,
+            ocrTargetedPrintedToc: ocrRes.ocrTargetedPrintedToc,
+            ocrStopReason: ocrRes.stopReason,
+          });
+        }
+      }
 
       const buildMs = Math.round(performance.now() - tBuildStart);
       const sourceDistribution: Record<TocSource, number> = {
@@ -139,10 +188,10 @@ export async function extractPdfToc(
 
       const needsOcrPages = loaded.pages.filter((p) => p.needsOcr).map((p) => p.pageNumber);
 
-      let resolvedOffset = printedToc.tocPages.length > 0 ? printedToc.offset : null;
+      let resolvedOffset = finalPrintedToc.tocPages.length > 0 ? finalPrintedToc.offset : null;
       if (combined.strategy === 'outline' && (!resolvedOffset || resolvedOffset.primaryOffset === null)) {
         const notRequiredReason =
-          printedToc.tocPages.length > 0 && printedToc.hasPageNumbers === false
+          finalPrintedToc.tocPages.length > 0 && finalPrintedToc.hasPageNumbers === false
             ? 'outline_used_pageless_toc'
             : 'outline_used';
         resolvedOffset = {
@@ -161,13 +210,15 @@ export async function extractPdfToc(
         };
       }
 
+      const mergedFlags = [...new Set([...combined.flags, ...extraFlags])];
+
       return {
         schemaVersion: TOC_SCHEMA_VERSION,
         algorithmVersion: TOC_ALGORITHM_VERSION,
         status: combined.status,
         strategy: combined.strategy,
         reason: combined.reason ?? null,
-        flags: combined.flags,
+        flags: mergedFlags,
         totalPages: loaded.totalPages,
         offset: resolvedOffset,
         needsOcrPages,
@@ -180,6 +231,8 @@ export async function extractPdfToc(
           qpdfMs: loaded.qpdfMs,
           extractMs: loaded.extractMs,
           buildMs,
+          ...(ocrMs !== undefined ? { ocrMs } : {}),
+          ...(ocrPagesProcessed !== undefined ? { ocrPagesProcessed } : {}),
         },
       };
     } finally {

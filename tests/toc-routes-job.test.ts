@@ -19,7 +19,8 @@ import {
   runTocJobOnce,
   type TocJobRow,
 } from '../src/toc/job.js';
-import type { TocAutoPayload, TocManualPayload } from '../src/toc/types.js';
+import type { OcrPageRunner } from '../src/toc/ocr-engine.js';
+import type { TextRun, TocAutoPayload, TocManualPayload } from '../src/toc/types.js';
 import { TOC_ALGORITHM_VERSION } from '../src/toc/version.js';
 import { makeRc4EncryptedPdf } from './helpers/encrypted-pdf.js';
 
@@ -1375,5 +1376,120 @@ describe('Phase C — Routes đọc/quản trị TOC, phân quyền Phase A, Wor
     expect(pool.tocs.get(outdatedStd.fileId)!.manual_override).toBe(true);
     expect((pool.tocs.get(outdatedStd.fileId)!.manual_payload as TocManualPayload).nodes[0].title).toBe('Manual Keep');
     expect(pool.tocs.get(normalNoToc.fileId)!.job_status).toBe('done');
+  });
+
+  it('6. Worker + API đọc mục lục cho PDF scan (image-only) qua OCR fallback', async () => {
+    const TINY_PNG = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+      'base64'
+    );
+    const doc = await PDFDocument.create();
+    const img = await doc.embedPng(TINY_PNG);
+    for (let i = 0; i < 15; i++) {
+      const p = doc.addPage([595, 842]);
+      p.drawImage(img, { x: 0, y: 0, width: 595, height: 842 });
+    }
+    const scanPdfBytes = await doc.save();
+
+    const scanned = await seedDocWithToc({
+      standardId: randomUUID(),
+      status: 'published',
+      visibility: 'internal',
+      pageCount: null,
+      toc: { job_status: 'pending', attempts: 0, auto_status: null, auto_payload: null },
+    });
+    await storage.saveBytes(scanPdfBytes, String(pool.files.get(scanned.fileId)!.storage_path));
+
+    const makeRun = (text: string, x: number, y: number, w?: number): TextRun => {
+      const width = w ?? Math.max(8, text.length * 6);
+      return {
+        text,
+        x,
+        xEnd: x + width,
+        y,
+        width,
+        height: 11,
+        fontSize: 11,
+        fontName: 'OCR',
+        isBold: false,
+        isItalic: false,
+      };
+    };
+
+    const anchors = [
+      { title: '1. Phạm vi áp dụng', printed: 3, pdf: 4 },
+      { title: '2. Tài liệu viện dẫn', printed: 6, pdf: 7 },
+      { title: '3. Tính toán thấm', printed: 9, pdf: 10 },
+      { title: '4. Kiểm tra độ bền', printed: 12, pdf: 13 },
+      { title: '5. Phụ lục A', printed: 14, pdf: 15 },
+    ];
+
+    const ocrPageRunner: OcrPageRunner = async (_pdfPath, pageNumber) => {
+      if (pageNumber === 2) {
+        return {
+          pageNumber,
+          runs: [
+            makeRun('Mục lục', 70, 740),
+            ...anchors.flatMap((a, idx) => [
+              makeRun(a.title, 70, 690 - idx * 24),
+              makeRun('..............................', 300, 690 - idx * 24, 175),
+              makeRun(String(a.printed), 505, 690 - idx * 24, 18),
+            ]),
+            makeRun('1', 510, 42, 10),
+          ],
+          durationMs: 5,
+        };
+      }
+      const matched = anchors.find((a) => a.pdf === pageNumber);
+      return {
+        pageNumber,
+        runs: matched
+          ? [
+              makeRun(matched.title, 70, 730),
+              makeRun('Nội dung quy định kỹ thuật của tiêu chuẩn được trình bày chi tiết.', 70, 690),
+              makeRun(String(matched.printed), 510, 42, 10),
+            ]
+          : [makeRun('Văn bản tiêu chuẩn kỹ thuật.', 70, 700)],
+        durationMs: 5,
+      };
+    };
+
+    const claimed = (await claimNextTocJob(pool.asPool()))!;
+    expect(claimed.file_id).toBe(scanned.fileId);
+
+    const status = await processTocFile(
+      pool.asPool(),
+      storage,
+      claimed,
+      cfg,
+      () => undefined,
+      { ocrPageRunner }
+    );
+    expect(status).toBe('ok');
+
+    const stored = pool.tocs.get(scanned.fileId)!;
+    expect(stored.job_status).toBe('done');
+    expect(stored.auto_status).toBe('ok');
+    expect(stored.auto_flags).toContain('ocr_fallback');
+    expect(stored.algorithm_version).toBe(TOC_ALGORITHM_VERSION);
+    expect((stored.auto_payload as TocAutoPayload).stats.ocrPagesProcessed).toBeLessThan(15);
+
+    const readerRes = await app.inject({
+      method: 'GET',
+      url: `/api/documents/${scanned.docId}/toc`,
+      headers: { cookie: cookies.intViewer },
+    });
+    expect(readerRes.statusCode).toBe(200);
+    const body = readerRes.json();
+    expect(body.displayable).toBe(true);
+    expect(body.status).toBe('ok');
+    expect(body.flags).toContain('ocr_fallback');
+    expect(body.nodes.map((n: { title: string; page_pdf: number }) => [n.title, n.page_pdf])).toEqual([
+      ['1. Phạm vi áp dụng', 4],
+      ['2. Tài liệu viện dẫn', 7],
+      ['3. Tính toán thấm', 10],
+      ['4. Kiểm tra độ bền', 13],
+      ['5. Phụ lục A', 15],
+    ]);
   });
 });

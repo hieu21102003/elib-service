@@ -452,6 +452,9 @@ export interface CombineInput {
   printedToc: PrintedTocResult;
   bodyHeadings: { nodes: TocNode[]; suspiciousNodes: SuspiciousNode[] } | null;
   limits?: TocLimits;
+  ocrFallbackUsed?: boolean;
+  ocrTargetedPrintedToc?: boolean;
+  ocrStopReason?: string;
 }
 
 export interface CombineOutput {
@@ -576,7 +579,15 @@ function bodyHasMultiLevelStructure(
 }
 
 export function combineTocSources(input: CombineInput): CombineOutput {
-  const { pages, outlineEval, printedToc, bodyHeadings } = input;
+  const {
+    pages,
+    outlineEval,
+    printedToc,
+    bodyHeadings,
+    ocrFallbackUsed,
+    ocrTargetedPrintedToc,
+    ocrStopReason,
+  } = input;
   const limits = input.limits ?? DEFAULT_TOC_LIMITS;
   const totalPages = pages.length;
   const goodPagesCount = pages.filter((p) => p.quality === 'good').length;
@@ -601,11 +612,19 @@ export function combineTocSources(input: CombineInput): CombineOutput {
     ...(bodyHeadings?.suspiciousNodes ?? []),
   ];
 
+  const hasTargetedOcrPrintedToc =
+    ocrTargetedPrintedToc === true &&
+    printedToc.isUsable &&
+    printedToc.offset.primaryOffset !== null &&
+    printedToc.offset.anchorsMatched >= 2 &&
+    printedToc.offset.confidence >= 0.45;
+
   // Quy tắc hạ status theo chất lượng chữ thực tế:
-  // Tỉ lệ trang hợp lệ < 20% và không có outline sạch -> needs_ocr (trả cây rỗng, không cố đoán)
+  // Tỉ lệ trang hợp lệ < 20% và không có outline sạch (và không có targeted OCR Mục lục in tin cậy) -> needs_ocr (trả cây rỗng, không cố đoán)
   if (
     !outlineEval.isUsable &&
     totalPages > 0 &&
+    !hasTargetedOcrPrintedToc &&
     (goodPagesCount === 0 ||
       validTextPageRatio < 0.2 ||
       (needsOcrCount / totalPages >= 0.7 && !printedToc.isUsable && (bodyHeadings?.nodes.length ?? 0) < 2))
@@ -768,12 +787,20 @@ export function combineTocSources(input: CombineInput): CombineOutput {
       }
     }
   } else {
+    const ocrAbortedEarly =
+      ocrStopReason === 'exceeds_max_body_pages' || ocrStopReason === 'deadline_approaching';
+    const failStatus: TocStatus =
+      needsOcrCount > totalPages * 0.5 || (needsOcrCount > 0 && ocrAbortedEarly)
+        ? 'needs_ocr'
+        : 'failed';
     const failReason =
-      printedToc.failureReason ??
-      (needsOcrCount > 0 ? 'insufficient_clean_pages_for_toc' : 'no_reliable_toc_structure_found');
+      ocrAbortedEarly && needsOcrCount > 0
+        ? `${ocrStopReason}(needs_ocr=${needsOcrCount}/${totalPages})`
+        : printedToc.failureReason ??
+          (needsOcrCount > 0 ? 'insufficient_clean_pages_for_toc' : 'no_reliable_toc_structure_found');
     return {
-      status: needsOcrCount > totalPages * 0.5 ? 'needs_ocr' : 'failed',
-      strategy: 'failed',
+      status: failStatus,
+      strategy: failStatus === 'needs_ocr' ? 'none(needs_ocr)' : 'failed',
       reason: failReason,
       flags,
       nodes: [],
@@ -784,12 +811,34 @@ export function combineTocSources(input: CombineInput): CombineOutput {
     };
   }
 
+  if (ocrFallbackUsed === true && selectedNodes.length > 0) {
+    flags.push('ocr_fallback');
+  }
+
   if (detectBilingualTwoColumn(pages)) {
     flags.push('bilingual_two_column_detected');
   }
 
-  // Tỉ lệ trang hợp lệ < 50% -> status tối đa 'partial' (kể cả khi có outline hoặc Contents in)
-  if (totalPages > 0 && validTextPageRatio < 0.5 && status === 'ok') {
+  let pageRegressionCount = 0;
+  for (let i = 1; i < selectedNodes.length; i++) {
+    if (selectedNodes[i].page_pdf < selectedNodes[i - 1].page_pdf) {
+      pageRegressionCount++;
+    }
+  }
+
+  // Tỉ lệ trang hợp lệ < 50% -> status tối đa 'partial' (trừ targeted OCR Mục lục in đã xác minh offset chặt và không nhảy lùi trang)
+  if (strategy === 'printed_toc' && ocrTargetedPrintedToc === true) {
+    const strongTargetedOffset =
+      printedToc.offset.anchorsMatched >= 2 &&
+      printedToc.offset.anchorsConsistent >= 2 &&
+      printedToc.offset.confidence >= 0.65 &&
+      pageRegressionCount === 0;
+    if (!strongTargetedOffset && status === 'ok') {
+      status = 'partial';
+      const ocrNote = `ocr_unverified_or_low_confidence_offset(matched=${printedToc.offset.anchorsMatched},consistent=${printedToc.offset.anchorsConsistent},conf=${printedToc.offset.confidence},regressions=${pageRegressionCount})`;
+      reason = reason ? `${reason}; ${ocrNote}` : ocrNote;
+    }
+  } else if (totalPages > 0 && validTextPageRatio < 0.5 && status === 'ok') {
     status = 'partial';
     const ratioNote = `low_valid_text_page_ratio(${goodPagesCount}/${totalPages}=${(validTextPageRatio * 100).toFixed(1)}%<50%)`;
     reason = reason ? `${reason}; ${ratioNote}` : ratioNote;

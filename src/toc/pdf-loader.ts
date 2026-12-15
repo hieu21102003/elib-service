@@ -42,6 +42,7 @@ const IMAGE_OPS = new Set<number>([
 
 export interface LoadedPdfData {
   filePath: string;
+  workingFilePath: string;
   sizeBytes: number;
   isEncrypted: boolean;
   qpdfUsed: boolean;
@@ -235,6 +236,7 @@ export async function loadPdfDocument(
   let qpdfUsed = false;
   let qpdfMs = 0;
   let qpdfCleanup: (() => Promise<void>) | null = null;
+  let workingFilePath = absPath;
   let workingBytes: Uint8Array = originalBytes;
 
   if (isEncrypted) {
@@ -242,6 +244,7 @@ export async function loadPdfDocument(
     qpdfUsed = true;
     qpdfMs = dec.elapsedMs;
     qpdfCleanup = dec.cleanup;
+    workingFilePath = dec.decryptedPath;
     workingBytes = new Uint8Array(await readFile(dec.decryptedPath));
   }
 
@@ -256,6 +259,7 @@ export async function loadPdfDocument(
         qpdfUsed = true;
         qpdfMs = dec.elapsedMs;
         qpdfCleanup = dec.cleanup;
+        workingFilePath = dec.decryptedPath;
         workingBytes = new Uint8Array(await readFile(dec.decryptedPath));
         doc = await openPdfjsDocument(workingBytes);
       } else {
@@ -443,6 +447,7 @@ export async function loadPdfDocument(
 
     return {
       filePath: absPath,
+      workingFilePath,
       sizeBytes,
       isEncrypted,
       qpdfUsed,
