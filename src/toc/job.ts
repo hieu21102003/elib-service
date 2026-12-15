@@ -3,6 +3,7 @@ import type { AppConfig } from '../config.js';
 import type { QpdfRunner } from '../previews/qpdf.js';
 import type { LocalDiskStorage } from '../storage/local-disk.js';
 import { extractPdfToc } from './extractor.js';
+import type { OcrPageRunner } from './ocr-engine.js';
 import type { TocAutoPayload, TocJobStatus, TocStatus } from './types.js';
 import { TOC_ALGORITHM_VERSION } from './version.js';
 
@@ -108,7 +109,7 @@ export async function processTocFile(
   row: TocJobRow,
   cfg: AppConfig,
   log: TocLogFn = () => undefined,
-  opts?: { qpdfRunner?: QpdfRunner }
+  opts?: { qpdfRunner?: QpdfRunner; ocrPageRunner?: OcrPageRunner }
 ): Promise<TocStatus> {
   try {
     if (row.mime_type !== PDF_MIME) {
@@ -151,6 +152,18 @@ export async function processTocFile(
         qpdfRunner: opts?.qpdfRunner,
         createTempPath: () => storage.createTempPath(),
         discardTemp: (tempPath) => storage.discardTemp(tempPath),
+        ocr: {
+          enabled: cfg.tocOcrEnabled,
+          pdfToPpmPath: cfg.tocOcrPdfToPpmPath,
+          tesseractPath: cfg.tocOcrTesseractPath,
+          lang: cfg.tocOcrLang,
+          dpi: cfg.tocOcrDpi,
+          frontScanPages: cfg.tocOcrFrontPages,
+          maxBodyPages: cfg.tocOcrMaxBodyPages,
+          pageTimeoutMs: cfg.tocOcrPageTimeoutMs,
+          deadlineMs: deadline,
+          runner: opts?.ocrPageRunner,
+        },
       }),
       cfg.tocFileTimeoutMs,
       `file ${row.file_id}`
@@ -288,7 +301,7 @@ export async function runTocJobOnce(
   cfg: AppConfig,
   log: TocLogFn = () => undefined,
   batchSize = 1,
-  opts?: { qpdfRunner?: QpdfRunner }
+  opts?: { qpdfRunner?: QpdfRunner; ocrPageRunner?: OcrPageRunner }
 ): Promise<number> {
   await releaseStaleTocJobs(pool, cfg.tocLockStaleMinutes, TOC_MAX_ATTEMPTS).catch((err) => {
     log(`toc: nhả job quá hạn lỗi: ${truncateError(err)}`);

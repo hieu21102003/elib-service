@@ -3,6 +3,7 @@ import type { AppConfig } from '../config.js';
 import type { QpdfRunner } from '../previews/qpdf.js';
 import type { LocalDiskStorage } from '../storage/local-disk.js';
 import { processTocFile, type TocJobRow, type TocLogFn } from './job.js';
+import type { OcrPageRunner } from './ocr-engine.js';
 import { TOC_ALGORITHM_VERSION } from './version.js';
 
 export interface TocBackfillArgs {
@@ -47,7 +48,7 @@ export async function runTocBackfill(
   cfg: AppConfig,
   args: TocBackfillArgs,
   log: TocLogFn = () => undefined,
-  opts?: { qpdfRunner?: QpdfRunner }
+  opts?: { qpdfRunner?: QpdfRunner; ocrPageRunner?: OcrPageRunner }
 ): Promise<TocBackfillSummary> {
   const summary: TocBackfillSummary = {
     total: 0,

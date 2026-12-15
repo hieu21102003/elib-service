@@ -19,7 +19,7 @@ import type {
   TocNode,
 } from '../types.js';
 
-interface ParsedTocEntry {
+export interface ParsedTocEntry {
   title: string;
   level: number;
   printedPageRaw: string;
@@ -32,7 +32,7 @@ interface ParsedTocEntry {
 }
 
 const TOC_HEADING_RE =
-  /^(?:MỤC\s+LỤC|TABLE\s+OF\s+CONTENTS|CONTENTS|DANH\s+MỤC\s+NỘI\s+DUNG)(?:\s*\(.*\))?(?:\s+(?:PAGE|TRANG))?$/i;
+  /^(?:MỤC\s+LỤC|TABLE\s+OF\s+CONTENTS|CONTENTS|DANH\s+MỤC\s+NỘI\s+DUNG)(?:\s*\(.*\))?(?:\s+(?:PAGE|TRANG))?(?:\s*[:.])?$/i;
 
 const NON_TOC_LIST_HEADING_RE =
   /^(?:(?:LIST\s+OF\s+)?(?:FIGURES|TABLES)|LIST\s+OF\s+(?:ABBREVIATIONS|ACRONYMS|SYMBOLS)|DANH\s+MỤC\s+(?:BẢNG|HÌNH|CÁC\s+TỪ\s+VIẾT\s+TẮT|CHỮ\s+VIẾT\s+TẮT)|INDEX|HISTORY|ERRATA|REVISION\s+HISTORY|CHANGE\s+(?:LOG|HISTORY)|DOCUMENT\s+HISTORY)(?:\s+(?:PAGE|TRANG))?$/i;
@@ -44,7 +44,7 @@ const PAGELESS_TOC_KNOWN_HEADING_RE =
   /^(?:Abstract|Preface|Foreword|Introduction|Overview|Scope|Normative\s+References|References|Glossary|Acronyms|Abbreviations|Bibliography|Acknowledgments?|Acknowledgements?|Author(?:'s|s')?\s+Address(?:es)?|Contributors?|Index|History|Lời\s+nói\s+đầu|Mở\s+đầu|Tài\s+liệu\s+tham\s+khảo)$/i;
 
 const DOT_LEADER_LINE_RE =
-  /^(.+?)\s*(?:\.{2,}|…+|(?:\.\s+){2,}|_{3,}|-{4,})\s*([ivxlcdm]{1,7}|[A-Z]-\d{1,4}|\d{1,4})\s*$/i;
+  /^(.+?)\s*(?:\.{2,}|…+|(?:\.\s+){2,}|(?:[.,·•]\s*){4,}|[·•]{2,}|_{3,}|-{4,})\s*([ivxlcdm]{1,7}|[A-Z]-\d{1,4}|\d{1,4})\s*$/i;
 
 const SIMPLE_TRAILING_PAGE_RE =
   /^(.+?)\s+([ivxlcdm]{1,7}|[A-Z]-\d{1,4}|\d{1,4})\s*$/i;
@@ -186,7 +186,7 @@ function reconstructTitleBeforeLastRun(runs: PageLine['runs'], lastRun: PageLine
     parts.push(t);
     prevEnd = r.xEnd;
   }
-  return normalizeUnicode(parts.join('')).replace(/[.\s…_-]+$/, '').trim();
+  return normalizeUnicode(parts.join('')).replace(/[.,·•…_\s-]+$/, '').trim();
 }
 
 function extractEntryFromLine(
@@ -200,7 +200,7 @@ function extractEntryFromLine(
   // 1. Dòng có chấm dẫn (kể cả khi số trang dính sát chấm dẫn như "...9" hay "..21")
   const dotMatch = DOT_LEADER_LINE_RE.exec(text);
   if (dotMatch) {
-    const titlePart = dotMatch[1].replace(/[.\s…_-]+$/, '').trim();
+    const titlePart = dotMatch[1].replace(/[.,·•…_\s-]+$/, '').trim();
     const pageToken = dotMatch[2].trim();
     if (parsePageToken(pageToken) && isValidTocTitlePart(titlePart, pageToken, line, true)) {
       return { titlePart, pageToken, viaDotLeader: true };
@@ -232,7 +232,7 @@ function extractEntryFromLine(
   // 3. Fallback trường hợp không tách run riêng nhưng có >= 3 khoảng trắng trong rawText trước số trang
   const wideSpaceMatch = /^(.+?)\s{3,}([ivxlcdm]{1,7}|[A-Z]-\d{1,4}|\d{1,4})\s*$/i.exec(line.rawText);
   if (wideSpaceMatch) {
-    const titlePart = normalizeUnicode(wideSpaceMatch[1]).replace(/[.\s…_-]+$/, '').trim();
+    const titlePart = normalizeUnicode(wideSpaceMatch[1]).replace(/[.,·•…_\s-]+$/, '').trim();
     const pageToken = wideSpaceMatch[2].trim();
     if (parsePageToken(pageToken) && isValidTocTitlePart(titlePart, pageToken, line, false)) {
       return {
@@ -247,7 +247,7 @@ function extractEntryFromLine(
   if (line.xEnd >= pageWidth * 0.8 && SIMPLE_TRAILING_PAGE_RE.test(text)) {
     const m = SIMPLE_TRAILING_PAGE_RE.exec(text);
     if (m) {
-      const titlePart = m[1].replace(/[.\s…_-]+$/, '').trim();
+      const titlePart = m[1].replace(/[.,·•…_\s-]+$/, '').trim();
       const pageToken = m[2].trim();
       if (
         STRUCTURAL_PREFIX_RE.test(titlePart) &&
@@ -606,7 +606,7 @@ function isLikelyContinuationOfPrevious(
   return prevEndsIncomplete || isIndented;
 }
 
-function parsePrintedTocLines(pages: PageProfile[], tocPageNumbers: number[]): ParsedTocEntry[] {
+export function parsePrintedTocLines(pages: PageProfile[], tocPageNumbers: number[]): ParsedTocEntry[] {
   const entries: ParsedTocEntry[] = [];
   let pendingLines: PageLine[] = [];
 
@@ -815,7 +815,7 @@ function findEntryBodyPage(
   return bestPage > 0 && bestScore >= 0.7 ? { pageNumber: bestPage, score: bestScore } : null;
 }
 
-function selectRepresentativeAnchors(entries: ParsedTocEntry[], maxCount: number): ParsedTocEntry[] {
+export function selectRepresentativeAnchors(entries: ParsedTocEntry[], maxCount: number): ParsedTocEntry[] {
   const baseEligible = entries.filter((e) => toComparisonKey(e.title).length >= 5);
   // Ưu tiên mục có tiền tố cấu trúc rõ ràng (vd "1.1 ...", "Chương I ...", "Appendix A ...") để giảm trùng tên chung chung
   const structured = baseEligible.filter((e) => e.hasStructuralPrefix);
@@ -856,13 +856,19 @@ function pickModeOffset(matches: PrintedTocAnchorMatch[]): number | null {
   return bestOffset;
 }
 
+export interface DynamicOffsetOptions {
+  /** Khi chạy targeted OCR chỉ đọc trang neo, chỉ đếm các neo trỏ tới trang đã có text sạch (`quality === 'good'`). */
+  onlyCountGoodTargetPages?: boolean;
+}
+
 /**
  * Tính offset ĐỘNG đa neo (hỗ trợ cả đánh số La Mã đầu sách và lệch offset phân đoạn).
  */
 export function resolveDynamicOffsets(
   entries: ParsedTocEntry[],
   pages: PageProfile[],
-  tocPages: number[]
+  tocPages: number[],
+  opts: DynamicOffsetOptions = {}
 ): OffsetInfo {
   const tocPageSet = new Set(tocPages);
   const arabicEntries = entries.filter((e) => e.pageKind === 'arabic');
@@ -956,7 +962,21 @@ export function resolveDynamicOffsets(
     }
   }
 
-  const arabicMatchRate = arabicAnchors.length > 0 ? matchedArabic.length / arabicAnchors.length : 0;
+  let effectiveTestedCount = arabicAnchors.length;
+  if (opts.onlyCountGoodTargetPages && primaryOffset !== null) {
+    let goodTargetCount = 0;
+    for (const anchor of arabicAnchors) {
+      const off = effectiveArabicOffset(anchor.printedNumeric);
+      if (off === null) continue;
+      const expectedPdf = anchor.printedNumeric + off;
+      if (expectedPdf >= 1 && expectedPdf <= pages.length && pages[expectedPdf - 1]?.quality === 'good') {
+        goodTargetCount++;
+      }
+    }
+    effectiveTestedCount = Math.max(matchedArabic.length, goodTargetCount);
+  }
+
+  const arabicMatchRate = effectiveTestedCount > 0 ? matchedArabic.length / effectiveTestedCount : 0;
   const arabicConsistencyRate = matchedArabic.length > 0 ? consistentArabic / matchedArabic.length : 0;
 
   let confidence = 0;
@@ -1013,7 +1033,7 @@ export function resolveDynamicOffsets(
   return {
     primaryOffset,
     confidence,
-    anchorsTested: arabicAnchors.length,
+    anchorsTested: effectiveTestedCount,
     anchorsMatched: matchedArabic.length,
     anchorsConsistent: consistentArabic,
     piecewiseOffsets,
@@ -1059,7 +1079,8 @@ function resolvePrintedPageToPdf(
  */
 export function extractPrintedToc(
   pages: PageProfile[],
-  preDetectedTocPages?: number[]
+  preDetectedTocPages?: number[],
+  opts: DynamicOffsetOptions = {}
 ): PrintedTocResult {
   const totalPages = pages.length;
   const tocPages = preDetectedTocPages ?? detectPrintedTocPages(pages);
@@ -1114,7 +1135,7 @@ export function extractPrintedToc(
     };
   }
 
-  const offset = resolveDynamicOffsets(entries, pages, tocPages);
+  const offset = resolveDynamicOffsets(entries, pages, tocPages, opts);
 
   // Tính riêng offset cho các trang đánh số kiểu Phụ lục "A-1", "B-1" nếu có
   const prefixedOffsets = new Map<string, number>();

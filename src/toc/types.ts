@@ -211,6 +211,8 @@ export interface TocAutoPayload {
     qpdfMs: number;
     extractMs: number;
     buildMs: number;
+    ocrMs?: number;
+    ocrPagesProcessed?: number;
   };
 }
 
