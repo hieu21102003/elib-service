@@ -10,8 +10,10 @@ import { extractPdfToc } from '../src/toc/extractor.js';
 import { buildPageLines } from '../src/toc/line-builder.js';
 import { isGarbledTocTitle } from '../src/toc/normalize.js';
 import {
+  normalizeOcrLineText,
   OcrNotAvailableError,
   parseTesseractTsv,
+  type OcrPageRunOptions,
   type OcrPageRunner,
 } from '../src/toc/ocr-engine.js';
 import {
@@ -757,5 +759,342 @@ describe('parseTesseractTsv & OCR fallback cho mục lục PDF scan', () => {
     for (const b of chain2Bars) {
       checkRectWhite(b.x, b.y, 18, 4);
     }
+  });
+
+  it('12. normalizeOcrLineText sửa Phụ Iục và dấu phẩy thay chấm ở số hiệu điều khoản nhưng giữ nguyên số đo vật lý', () => {
+    expect(normalizeOcrLineText('Phụ Iục A')).toBe('Phụ lục A');
+    expect(normalizeOcrLineText('PHỤ 1ỤC B')).toBe('PHỤ LỤC B');
+    expect(normalizeOcrLineText('3,1. Đường viền thấm')).toBe('3.1. Đường viền thấm');
+    expect(normalizeOcrLineText('A,2 Tính toán ổn định')).toBe('A.2 Tính toán ổn định');
+    expect(normalizeOcrLineText('8 . Đường viền dưới đáy công trình')).toBe(
+      '8. Đường viền dưới đáy công trình'
+    );
+    expect(normalizeOcrLineText('3,5 MPa là cường độ tối thiểu')).toBe('3,5 MPa là cường độ tối thiểu');
+    expect(normalizeOcrLineText('12,4 kN tác dụng lên bản đáy')).toBe('12,4 kN tác dụng lên bản đáy');
+  });
+
+  it('13. TCVN scan 61 trang có Mục lục in hổng dãy [6,8,A,C,D]: leo thang Pha 3 OCR song song dựng body_headings đầy đủ', async () => {
+    const dir = await makeTempDir();
+    const pdfPath = path.join(dir, 'tcvn9143-61p.pdf');
+    await writeFile(pdfPath, await buildImageOnlyPdf(61, { junkOutlines: true }));
+
+    const pageRuns = new Map<number, TextRun[]>();
+    pageRuns.set(1, [
+      makeOcrRun('TIÊU CHUẨN QUỐC GIA', 180, 680, 14),
+      makeOcrRun('TCVN 9143:2022', 210, 640, 16),
+    ]);
+    // Trang 2: Mục lục in thiếu mất mục 1..5, 7, 9..12, B, E
+    pageRuns.set(2, [
+      makeOcrRun('Mục lục', 70, 750, 14),
+      ...makeTocLineRuns('6. Yêu cầu đối với tài liệu khảo sát', '6', 710),
+      ...makeTocLineRuns('8. Đường viền và miền thấm dưới đáy công trình', '7', 685),
+      ...makeTocLineRuns('Phụ lục A Tính toán thấm dưới đáy công trình', '24', 660),
+      ...makeTocLineRuns('Phụ lục C Tính toán thấm vòng quanh trụ biên', '41', 635),
+      ...makeTocLineRuns('Phụ lục D Kiểm tra độ bền thấm chung', '46', 610),
+      makeOcrRun('Dòng phụ lục sót không chấm dẫn để kiểm tra chống lọt mục lục', 70, 580, 11),
+      makeOcrRun('1', 510, 42, 10),
+    ]);
+    pageRuns.set(3, [
+      makeOcrRun('Lời nói đầu', 230, 720, 12),
+      makeOcrRun('TCVN 9143:2022 quy định tính toán thấm cho công trình thủy lợi.', 70, 680, 11),
+    ]);
+
+    pageRuns.set(4, [
+      makeOcrRun('1. Phạm vi áp dụng', 70, 740, 11),
+      makeOcrRun('Tiêu chuẩn này áp dụng để tính toán thấm dưới đáy công trình.', 70, 715, 11),
+      makeOcrRun('2. Tài liệu viện dẫn', 70, 675, 11),
+      makeOcrRun('Các tài liệu viện dẫn dưới đây rất cần thiết cho tiêu chuẩn.', 70, 650, 11),
+    ]);
+    pageRuns.set(5, [
+      makeOcrRun('3. Thuật ngữ và định nghĩa', 70, 740, 11),
+      makeOcrRun('Trong tiêu chuẩn này sử dụng các thuật ngữ và định nghĩa sau đây.', 70, 715, 11),
+      makeOcrRun('3,1. Đường viền thấm', 70, 680, 11),
+      makeOcrRun('Đường ranh giới giữa phần đất nền thấm nước và kết cấu chắn.', 70, 655, 11),
+    ]);
+    pageRuns.set(6, [
+      makeOcrRun('4. Ký hiệu và chữ viết tắt', 70, 740, 11),
+      makeOcrRun('Các ký hiệu sử dụng trong tính toán thấm công trình thủy lợi.', 70, 715, 11),
+      makeOcrRun('5. Yêu cầu chung', 70, 675, 11),
+      makeOcrRun('Công trình thủy lợi trên nền không phải là đá phải kiểm tra thấm.', 70, 650, 11),
+    ]);
+    pageRuns.set(7, [
+      makeOcrRun('6. Yêu cầu đối với tài liệu khảo sát', 70, 740, 11),
+      makeOcrRun('Tài liệu khảo sát địa hình địa chất phải bảo đảm độ tin cậy.', 70, 715, 11),
+      makeOcrRun('7. Yêu cầu về trường hợp tính toán', 70, 675, 11),
+      makeOcrRun('Cần xét đủ tổ hợp mực nước thượng lưu và hạ lưu bất lợi nhất.', 70, 650, 11),
+    ]);
+    pageRuns.set(8, [
+      makeOcrRun('8. Đường viền và miền thấm dưới đáy công trình', 70, 740, 11),
+      makeOcrRun('Miền thấm dưới đáy công trình được giới hạn theo điều kiện biên.', 70, 715, 11),
+      makeOcrRun('8,1. Nguyên tắc chọn đường viền', 70, 680, 11),
+      makeOcrRun('Đường viền thấm gồm đoạn nằm ngang và đoạn thẳng đứng cừ chắn.', 70, 655, 11),
+      // Đoạn văn đánh số 8.1.2 tràn lề phải nối chữ thường kết thúc bằng dấu chấm -> phải bị loại
+      makeOcrRun(
+        '8.1.2 Khi tính toán thấm dưới đáy công trình cần xem xét đầy đủ',
+        70,
+        615,
+        11,
+        { width: 455 }
+      ),
+      makeOcrRun('các điều kiện địa chất công trình tại vị trí xây dựng.', 70, 597, 11),
+    ]);
+    pageRuns.set(12, [
+      makeOcrRun('9. Tính toán thấm dưới đáy công trình', 70, 740, 11),
+      makeOcrRun('Xác định cột áp thấm và gradien thủy lực tại đường viền thấm.', 70, 715, 11),
+    ]);
+    pageRuns.set(15, [
+      makeOcrRun('Khi phân loại đất nền dưới đáy công trình gồm các nhóm:', 70, 750, 11),
+      // Danh sách đánh số liền khít trong mục 9 -> phải bị loại hết
+      makeOcrRun('1. Đất cát', 70, 725, 11),
+      makeOcrRun('2. Đất sét', 70, 705, 11),
+      makeOcrRun('3. Đất pha', 70, 685, 11),
+      makeOcrRun('10. Đường viền thấm ở vai công trình', 70, 640, 11),
+      makeOcrRun('Đường viền thấm vòng quanh vai công trình tiếp giáp bờ dốc.', 70, 615, 11),
+    ]);
+    pageRuns.set(20, [
+      makeOcrRun('11. Tính toán thấm ở vai công trình', 70, 740, 11),
+      makeOcrRun('Áp dụng phương pháp phân mảnh hoặc phần tử hữu hạn hai chiều.', 70, 715, 11),
+    ]);
+    pageRuns.set(21, [
+      makeOcrRun('12. Kiểm tra độ bền thấm dưới đáy và vai công trình', 70, 740, 11),
+      makeOcrRun('Kiểm tra gradien thoát thấm cho phép theo loại đất nền.', 70, 715, 11),
+    ]);
+    pageRuns.set(25, [
+      makeOcrRun('Phụ lục A', 250, 745, 11),
+      makeOcrRun('(quy định)', 255, 725, 11),
+      makeOcrRun('Tính toán thấm dưới đáy công trình', 180, 703, 11),
+      makeOcrRun('A.1. Tính toán theo phương pháp hệ số sức kháng', 70, 665, 11),
+      makeOcrRun('Chia đường viền thấm thành các đoạn thẳng đứng và nằm ngang.', 70, 640, 11),
+    ]);
+    // 2 trang sơ đồ/công thức chữ thưa & nhiễu phải được xem là trang hình hợp lệ, không hạ kết quả về partial
+    pageRuns.set(30, [makeOcrRun('~@@#12/\\', 200, 500, 10)]);
+    pageRuns.set(36, [
+      makeOcrRun('Phụ Iục B Tính toán thấm dưới bản đáy', 160, 740, 11),
+      makeOcrRun('Xác định lực đẩy ngược tác dụng lên bản đáy công trình.', 70, 715, 11),
+    ]);
+    pageRuns.set(42, [
+      makeOcrRun('Phụ lục C Tính toán thấm vòng quanh trụ biên', 150, 740, 11),
+      makeOcrRun('Áp dụng cho đập tràn và cống lộ thiên nhiều khoang.', 70, 715, 11),
+    ]);
+    pageRuns.set(47, [
+      makeOcrRun('Phụ lục D Kiểm tra độ bền thấm chung', 170, 740, 11),
+      makeOcrRun('So sánh gradien thủy lực tính toán với giá trị giới hạn.', 70, 715, 11),
+    ]);
+    pageRuns.set(50, [makeOcrRun('~@@#34/\\', 200, 500, 10)]);
+    pageRuns.set(55, [
+      makeOcrRun('Phụ lục E Tính toán ổn định thấm', 180, 740, 11),
+      makeOcrRun('Ví dụ tính toán ổn định thấm cho đập đất trên nền cát.', 70, 715, 11),
+    ]);
+    pageRuns.set(60, [
+      makeOcrRun('TÀI LIỆU THAM KHẢO', 200, 740, 11),
+      makeOcrRun('[1] Giáo trình thủy công trình, Nhà xuất bản Xây dựng.', 70, 705, 11),
+    ]);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const callOptions = new Map<number, OcrPageRunOptions | undefined>();
+
+    const runner: OcrPageRunner = async (_pdfPath, pageNumber, _w, _h, _timeout, runOpts) => {
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      callOptions.set(pageNumber, runOpts);
+      await new Promise((resolve) => setTimeout(resolve, 4));
+      inFlight--;
+      return {
+        pageNumber,
+        runs: pageRuns.get(pageNumber) ?? [
+          makeOcrRun('Đoạn thuyết minh kỹ thuật chi tiết của tiêu chuẩn thiết kế.', 70, 680, 11),
+        ],
+        durationMs: 4,
+      };
+    };
+
+    const res = await extractPdfToc(pdfPath, {
+      ocr: {
+        enabled: true,
+        frontScanPages: 5,
+        maxBodyPages: 150,
+        concurrency: 2,
+        runner,
+      },
+    });
+
+    expect(res.status).toBe('ok');
+    expect(res.strategy).toBe('body_headings');
+    expect(res.flags).toContain('ocr_fallback');
+    expect(res.flags).toContain('ocr_body_headings_fallback');
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(callOptions.get(15)).toEqual({ dpi: 200, cleanDotLeaders: false });
+
+    const titles = res.nodes.map((n) => n.title);
+    expect(titles).toContain('Lời nói đầu');
+    for (const expectedTitle of [
+      '1. Phạm vi áp dụng',
+      '2. Tài liệu viện dẫn',
+      '3. Thuật ngữ và định nghĩa',
+      '3.1. Đường viền thấm',
+      '4. Ký hiệu và chữ viết tắt',
+      '5. Yêu cầu chung',
+      '6. Yêu cầu đối với tài liệu khảo sát',
+      '7. Yêu cầu về trường hợp tính toán',
+      '8. Đường viền và miền thấm dưới đáy công trình',
+      '8.1. Nguyên tắc chọn đường viền',
+      '9. Tính toán thấm dưới đáy công trình',
+      '10. Đường viền thấm ở vai công trình',
+      '11. Tính toán thấm ở vai công trình',
+      '12. Kiểm tra độ bền thấm dưới đáy và vai công trình',
+      'Phụ lục A (quy định) Tính toán thấm dưới đáy công trình',
+      'A.1. Tính toán theo phương pháp hệ số sức kháng',
+      'Phụ lục B Tính toán thấm dưới bản đáy',
+      'Phụ lục C Tính toán thấm vòng quanh trụ biên',
+      'Phụ lục D Kiểm tra độ bền thấm chung',
+      'Phụ lục E Tính toán ổn định thấm',
+      'TÀI LIỆU THAM KHẢO',
+    ]) {
+      expect(titles).toContain(expectedTitle);
+    }
+
+    expect(titles).not.toContain('1. Đất cát');
+    expect(titles).not.toContain('2. Đất sét');
+    expect(titles).not.toContain('3. Đất pha');
+    expect(titles.some((t) => t.startsWith('8.1.2'))).toBe(false);
+    expect(titles.some((t) => t.includes('kiểm tra chống lọt mục lục'))).toBe(false);
+  });
+
+  it('14. preferBodyHeadings=true trên PDF scan có Mục lục in cấp 1 sạch: vẫn OCR toàn văn trả body_headings đa cấp', async () => {
+    const dir = await makeTempDir();
+    const pdfPath = path.join(dir, 'tcvn-prefer-body.pdf');
+    await writeFile(pdfPath, await buildImageOnlyPdf(12));
+
+    const pageRuns = new Map<number, TextRun[]>([
+      [1, [makeOcrRun('TIÊU CHUẨN QUỐC GIA', 180, 680, 14)]],
+      [
+        2,
+        [
+          makeOcrRun('Mục lục', 70, 750, 14),
+          ...makeTocLineRuns('1. Phạm vi áp dụng', '3', 710),
+          ...makeTocLineRuns('2. Tài liệu viện dẫn', '5', 685),
+          ...makeTocLineRuns('3. Yêu cầu kỹ thuật', '7', 660),
+          ...makeTocLineRuns('4. Phương pháp thử', '9', 635),
+          makeOcrRun('1', 510, 42, 10),
+        ],
+      ],
+      [
+        4,
+        [
+          makeOcrRun('1. Phạm vi áp dụng', 70, 740, 11),
+          makeOcrRun('Quy định chung về đối tượng áp dụng tiêu chuẩn kỹ thuật.', 70, 715, 11),
+          makeOcrRun('1.1. Công trình thủy lợi cấp đặc biệt', 70, 680, 11),
+          makeOcrRun('Áp dụng cho công trình thủy lợi đầu mối quan trọng.', 70, 655, 11),
+        ],
+      ],
+      [
+        6,
+        [
+          makeOcrRun('2. Tài liệu viện dẫn', 70, 740, 11),
+          makeOcrRun('Danh mục các tiêu chuẩn viện dẫn có liên quan trực tiếp.', 70, 715, 11),
+          makeOcrRun('2.1. Tiêu chuẩn quốc gia', 70, 680, 11),
+          makeOcrRun('Bao gồm các tiêu chuẩn thiết kế hiện hành tương ứng.', 70, 655, 11),
+        ],
+      ],
+      [
+        8,
+        [
+          makeOcrRun('3. Yêu cầu kỹ thuật', 70, 740, 11),
+          makeOcrRun('Yêu cầu chung đối với tính toán và cấu tạo kết cấu.', 70, 715, 11),
+          makeOcrRun('3.1. Điều kiện ổn định', 70, 680, 11),
+          makeOcrRun('Hệ số an toàn ổn định phải thỏa mãn quy định hiện hành.', 70, 655, 11),
+        ],
+      ],
+      [
+        10,
+        [
+          makeOcrRun('4. Phương pháp thử', 70, 740, 11),
+          makeOcrRun('Trình tự thí nghiệm và đánh giá chỉ tiêu cơ lý của mẫu đất.', 70, 715, 11),
+          makeOcrRun('4.1. Thí nghiệm thấm trong phòng', 70, 680, 11),
+          makeOcrRun('Thực hiện theo sơ đồ cột nước không đổi hoặc thay đổi.', 70, 655, 11),
+        ],
+      ],
+    ]);
+
+    const runner: OcrPageRunner = async (_pdfPath, pageNumber) => ({
+      pageNumber,
+      runs: pageRuns.get(pageNumber) ?? [
+        makeOcrRun('Nội dung thuyết minh kỹ thuật chi tiết của tiêu chuẩn.', 70, 680, 11),
+      ],
+      durationMs: 3,
+    });
+
+    const res = await extractPdfToc(pdfPath, {
+      ocr: {
+        enabled: true,
+        frontScanPages: 5,
+        maxBodyPages: 30,
+        concurrency: 2,
+        preferBodyHeadings: true,
+        runner,
+      },
+    });
+
+    expect(res.status).toBe('ok');
+    expect(res.strategy).toBe('body_headings');
+    expect(res.stats.ocrPagesProcessed).toBe(12);
+    expect(res.nodes.some((n) => n.level === 2 && n.title === '1.1. Công trình thủy lợi cấp đặc biệt')).toBe(
+      true
+    );
+    expect(res.nodes.some((n) => n.level === 2 && n.title === '4.1. Thí nghiệm thấm trong phòng')).toBe(true);
+  });
+
+  it('15. PDF vượt maxBodyPages có Mục lục in thiếu dãy: không chạy OCR toàn văn, giữ nguyên partial printed_toc', async () => {
+    const dir = await makeTempDir();
+    const pdfPath = path.join(dir, 'tcvn-oversized-partial.pdf');
+    await writeFile(pdfPath, await buildImageOnlyPdf(20));
+
+    const pageRuns = new Map<number, TextRun[]>([
+      [1, [makeOcrRun('TIÊU CHUẨN QUỐC GIA', 180, 680, 14)]],
+      [
+        2,
+        [
+          makeOcrRun('Mục lục', 70, 750, 14),
+          ...makeTocLineRuns('6. Yêu cầu đối với tài liệu khảo sát', '6', 710),
+          ...makeTocLineRuns('8. Đường viền và miền thấm dưới đáy công trình', '8', 685),
+          ...makeTocLineRuns('Phụ lục A Tính toán thấm dưới đáy công trình', '12', 660),
+          ...makeTocLineRuns('Phụ lục C Tính toán thấm vòng quanh trụ biên', '15', 635),
+          ...makeTocLineRuns('Phụ lục D Kiểm tra độ bền thấm chung', '18', 610),
+        ],
+      ],
+      [7, [makeOcrRun('6. Yêu cầu đối với tài liệu khảo sát', 70, 740, 11)]],
+      [9, [makeOcrRun('8. Đường viền và miền thấm dưới đáy công trình', 70, 740, 11)]],
+      [13, [makeOcrRun('Phụ lục A Tính toán thấm dưới đáy công trình', 70, 740, 11)]],
+      [16, [makeOcrRun('Phụ lục C Tính toán thấm vòng quanh trụ biên', 70, 740, 11)]],
+      [19, [makeOcrRun('Phụ lục D Kiểm tra độ bền thấm chung', 70, 740, 11)]],
+    ]);
+
+    const ocrPagesCalled: number[] = [];
+    const runner: OcrPageRunner = async (_pdfPath, pageNumber) => {
+      ocrPagesCalled.push(pageNumber);
+      return {
+        pageNumber,
+        runs: pageRuns.get(pageNumber) ?? [
+          makeOcrRun('Nội dung văn bản tiêu chuẩn kỹ thuật.', 70, 680, 11),
+        ],
+        durationMs: 3,
+      };
+    };
+
+    const res = await extractPdfToc(pdfPath, {
+      ocr: {
+        enabled: true,
+        frontScanPages: 5,
+        maxBodyPages: 10,
+        runner,
+      },
+    });
+
+    expect(res.status).toBe('partial');
+    expect(res.strategy).toBe('printed_toc');
+    expect(res.flags).toContain('ocr_incomplete_toc_sequence');
+    expect(ocrPagesCalled.length).toBeLessThanOrEqual(10);
+    expect(res.nodes.length).toBe(5);
   });
 });

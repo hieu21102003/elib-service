@@ -38,6 +38,19 @@ interface CandidateHeading {
   inAnnex: boolean;
   annexId: number;
   confidence: number;
+  ocrProvisionalL1?: boolean;
+  l1Number?: number;
+  hasVerticalGapAbove?: boolean;
+  pageHasFigureCaption?: boolean;
+  hasTrailingDot?: boolean;
+}
+
+function isOcrLine(line: PageLine): boolean {
+  return line.runs.length > 0 && line.runs.every((r) => r.fontName === 'OCR');
+}
+
+function isOcrPage(page: PageProfile): boolean {
+  return page.lines.length > 0 && page.lines.every((l) => isOcrLine(l));
 }
 
 const LEGAL_BOILERPLATE_RE =
@@ -78,7 +91,7 @@ const BARE_DECIMAL_SUB_RE = /^(\d+(?:\.\d+)+)\.?$/;
 const FORM_PLACEHOLDER_RE = /(?:…|\.{3,}|…\s*\(\d+\)|\(\d+\)\s*…)/;
 
 const STRUCTURAL_LABEL_ONLY_RE =
-  /^(?:Phần\s+(?:thứ\s+)?(?:[IVXLCDM]+|\d+|nhất|hai|ba|tư|năm)|Chương\s+(?:[IVXLCDM]+|\d+)|Mục\s+(?:\d+|[IVXLCDM]+)|Tiểu\s+mục\s+(?:\d+|[IVXLCDM]+)|Phụ\s+lục(?:\s+(?:[IVXLCDM]+|\d+|[A-Z]))?|Chapter\s+(?:[IVXLCDM]+|\d+)|Annex\s+[A-Z0-9]+(?:\s*\((?:informative|normative)\))?:?|Appendix\s+[A-Z0-9]+:?)\s*$/i;
+  /^(?:Phần\s+(?:thứ\s+)?(?:[IVXLCDM]+|\d+|nhất|hai|ba|tư|năm)|Chương\s+(?:[IVXLCDM]+|\d+)|Mục\s+(?:\d+|[IVXLCDM]+)|Tiểu\s+mục\s+(?:\d+|[IVXLCDM]+)|Phụ\s+lục(?:\s+(?:[IVXLCDM]+|\d+|[A-Z]))?(?:\s*\((?:quy\s+định|tham\s+khảo)\))?:?|Chapter\s+(?:[IVXLCDM]+|\d+)|Annex\s+[A-Z0-9]+(?:\s*\((?:informative|normative)\))?:?|Appendix\s+[A-Z0-9]+:?)\s*$/i;
 
 const DOT_LEADER_TRAILING_PAGE_RE =
   /(?:\.{3,}|…+|(?:\.\s+){2,}|_{3,})\s*(?:[ivxlcdm]{1,7}|[A-Z]-\d{1,4}|\d{1,4})\s*$/i;
@@ -167,7 +180,14 @@ function classifyLine(
   hasDieuSystem: boolean,
   inAnnexZone: boolean,
   allowLowercaseDecimalRest = false
-): { kind: HeadingKind; depthHint: number; dieuNumber?: number; confidence: number } | null {
+): {
+  kind: HeadingKind;
+  depthHint: number;
+  dieuNumber?: number;
+  confidence: number;
+  ocrProvisionalL1?: boolean;
+  l1Number?: number;
+} | null {
   const norm = normalizeUnicode(text);
   if (!norm || norm.length > 220) return null;
   if (isJunkTitle(norm) || isTableOrFigureCaption(norm) || isVirtualFirstPageTitle(norm)) return null;
@@ -181,7 +201,7 @@ function classifyLine(
   // Đề mục cấu trúc cố định không đánh số của tiêu chuẩn (Lời nói đầu, Lời giới thiệu, Thư mục tài liệu tham khảo...)
   if (
     UNNUMBERED_STRUCTURAL_RE.test(norm) &&
-    (line.isBold || isLarger || line.isAllCaps || line.isCentered)
+    (line.isBold || isLarger || line.isAllCaps || line.isCentered || isOcrLine(line))
   ) {
     return {
       kind: 'unnumbered_structural',
@@ -315,6 +335,9 @@ function classifyLine(
       if (!line.isBold && !isLarger) return null;
     }
 
+    let ocrProvisionalL1 = false;
+    let l1Number: number | undefined;
+
     if (parts.length === 1) {
       // Mục cấp 1 ("1. Title") dễ lẫn với danh sách đánh số 1. 2. 3. -> yêu cầu dấu hiệu thị giác rõ
       const strongProminence =
@@ -322,8 +345,28 @@ function classifyLine(
         isLarger ||
         line.isAllCaps ||
         (isLeftProminent && !/[.!?]$/.test(rest) && rest.length <= 100);
-      if (!strongProminence) return null;
-      if (/[.!?]$/.test(rest) && !line.isBold && !isLarger && !line.isAllCaps) return null;
+      if (!strongProminence) {
+        if (
+          isOcrLine(line) &&
+          !hasDieuSystem &&
+          !inAnnexZone &&
+          topNum >= 1 &&
+          topNum <= 50 &&
+          rest.length >= 3 &&
+          rest.length <= 110 &&
+          /^[\p{Lu}]/u.test(rest) &&
+          !/[.!?;:,]$/.test(rest) &&
+          !/[=≤≥<>±∑∫×]/.test(rest) &&
+          !/\.\s+[\p{Lu}]/u.test(rest)
+        ) {
+          ocrProvisionalL1 = true;
+          l1Number = topNum;
+        } else {
+          return null;
+        }
+      } else if (/[.!?]$/.test(rest) && !line.isBold && !isLarger && !line.isAllCaps) {
+        return null;
+      }
     } else {
       // Chặn câu văn đánh số kết thúc bằng dấu chấm/chấm hỏi/chấm than hoặc ", theo X.Y.Z."
       if (/[.!?]$/.test(rest) && !line.isBold && !isSlightlyLarger && !line.isAllCaps) return null;
@@ -340,13 +383,16 @@ function classifyLine(
     return {
       kind: 'decimal',
       depthHint: Math.min(6, parts.length),
-      confidence: clampConfidence(
-        0.6 +
-          (line.isBold ? 0.18 : 0) +
-          (isLarger ? 0.1 : 0) +
-          (isLeftProminent ? 0.1 : 0) +
-          (parts.length >= 2 ? 0.05 : 0)
-      ),
+      confidence: ocrProvisionalL1
+        ? 0.72
+        : clampConfidence(
+            0.6 +
+              (line.isBold ? 0.18 : 0) +
+              (isLarger ? 0.1 : 0) +
+              (isLeftProminent ? 0.1 : 0) +
+              (parts.length >= 2 ? 0.05 : 0)
+          ),
+      ...(ocrProvisionalL1 ? { ocrProvisionalL1: true, l1Number } : {}),
     };
   }
 
@@ -361,7 +407,8 @@ function shouldMergeWithNextLine(
 ): boolean {
   if (next.isHeaderFooter || next.isTocLine) return false;
   const vGap = cur.y - next.y;
-  const maxStep = Math.max(cur.fontSize, next.fontSize) * 2.15;
+  const isStructuralOnly = STRUCTURAL_LABEL_ONLY_RE.test(curNorm);
+  const maxStep = Math.max(cur.fontSize, next.fontSize) * (isStructuralOnly ? 3.0 : 2.15);
   if (vGap < 0 || vGap > maxStep) return false;
 
   const nextNorm = normalizeUnicode(next.text);
@@ -379,12 +426,20 @@ function shouldMergeWithNextLine(
     }
   }
   if (wideGapsInNext >= 2) return false;
-  if (!STRUCTURAL_LABEL_ONLY_RE.test(curNorm) && Math.abs(next.x - cur.x) > 45 && !cur.isCentered && !next.isCentered) {
+  if (!isStructuralOnly && Math.abs(next.x - cur.x) > 45 && !cur.isCentered && !next.isCentered) {
     return false;
   }
 
-  // Trường hợp 1: dòng 1 là nhãn cấu trúc đứng riêng ("Chương I", "Phụ lục A", "Annex ZZ (informative):")
-  if (STRUCTURAL_LABEL_ONLY_RE.test(curNorm)) {
+  // Trường hợp 1: dòng 1 là nhãn cấu trúc đứng riêng ("Chương I", "Phụ lục A", "Phụ lục A (quy định)", "Annex ZZ (informative):")
+  if (isStructuralOnly) {
+    if (isOcrLine(cur)) {
+      return (
+        nextNorm.length <= 130 &&
+        !/[.!?;,]$/.test(nextNorm) &&
+        (/^\((?:quy\s+định|tham\s+khảo|normative|informative)\)$/i.test(nextNorm) ||
+          (/^[\p{Lu}]/u.test(nextNorm) && nextNorm.length <= 105))
+      );
+    }
     const nextProminent =
       next.isBold ||
       next.isAllCaps ||
@@ -395,13 +450,22 @@ function shouldMergeWithNextLine(
   }
 
   // Trường hợp 2: cùng cỡ chữ & cùng kiểu bold (tiêu đề dài xuống dòng 2-3)
-  const sameSize = Math.abs(cur.fontSize - next.fontSize) <= 0.7;
+  const ocrPair = isOcrLine(cur) && isOcrLine(next);
+  const sameSize = Math.abs(cur.fontSize - next.fontSize) <= (ocrPair ? 2.2 : 0.7);
   const sameBold = cur.isBold === next.isBold;
   if (!sameSize || !sameBold) return false;
 
   // Không gộp nếu dòng trước kết thúc bằng dấu chấm kết câu hoàn chỉnh (trừ sau nhãn "Điều 1." chưa có tên hoặc tiêu đề ngắn)
   if (/[.!?]$/.test(curNorm) && !/^Điều\s+\d+[a-z]?\s*[.:]$/i.test(curNorm) && curNorm.length > 30) {
     return false;
+  }
+  if (
+    ocrPair &&
+    /^\p{Ll}/u.test(nextNorm) &&
+    !/[.;:!?]$/.test(nextNorm) &&
+    curNorm.length + nextNorm.length <= 130
+  ) {
+    return true;
   }
   // Chỉ gộp tiếp khi dòng sau vẫn giữ phong cách tiêu đề hoặc tiếp nối cụm từ dở
   const nextLooksContinuation =
@@ -412,6 +476,199 @@ function shouldMergeWithNextLine(
     /[,\-–:/]$/.test(curNorm);
 
   return nextLooksContinuation;
+}
+
+function isInTightNumberedList(
+  lines: PageLine[],
+  idx: number,
+  num: number,
+  bodyFontSize: number
+): boolean {
+  const cur = lines[idx];
+  const maxGap = Math.max(bodyFontSize, cur.fontSize) * 2.2;
+  if (idx > 0) {
+    const prev = lines[idx - 1];
+    const prevGap = prev.y - cur.y;
+    if (prevGap >= 0 && prevGap <= maxGap) {
+      const mPrev = /^(\d+)(?:\.\s+|\s+[\p{Lu}])/u.exec(normalizeUnicode(prev.text));
+      if (mPrev && Number.parseInt(mPrev[1], 10) === num - 1) {
+        return true;
+      }
+    }
+  }
+  if (idx + 1 < lines.length) {
+    const next = lines[idx + 1];
+    const nextGap = cur.y - next.y;
+    if (nextGap >= 0 && nextGap <= maxGap) {
+      const mNext = /^(\d+)(?:\.\s+|\s+[\p{Lu}])/u.exec(normalizeUnicode(next.text));
+      if (mNext && Number.parseInt(mNext[1], 10) === num + 1) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+const CANONICAL_TCVN_L1_KEYWORD_RE =
+  /^(?:\d+\.?\s+)(?:Phạm\s+vi\s+áp\s+dụng|Tài\s+liệu\s+viện\s+dẫn|Thuật\s+ngữ|Ký\s+hiệu|Quy\s+định\s+chung|Yêu\s+cầu|Tính\s+toán|Thiết\s+kế|Thi\s+công|Nghiệm\s+thu|Kiểm\s+tra|Phân\s+loại|Phương\s+pháp|Vật\s+liệu|Đường\s+viền|Scope|Normative\s+references|Terms\s+and\s+definitions|Symbols|General)/i;
+
+/**
+ * Khi OCR toàn văn không có thông tin in đậm/font lớn cho đề mục cấp 1 ("1. ...", "2. ..."),
+ * chọn chuỗi đơn điệu tăng dần hợp lý nhất từ 1..N toàn tài liệu (ưu tiên mục có mục con X.Y
+ * và từ khóa tiêu chuẩn) để loại bỏ danh sách đánh số 1. 2. 3. lọt trong thân điều khoản.
+ */
+function resolveOcrProvisionalLevel1Headings(
+  candidates: CandidateHeading[],
+  suspiciousNodes: SuspiciousNode[]
+): CandidateHeading[] {
+  if (!candidates.some((c) => c.ocrProvisionalL1)) {
+    return candidates;
+  }
+
+  const subClausePageRange = new Map<number, { minPage: number; maxPage: number; count: number }>();
+  for (const c of candidates) {
+    if (c.inAnnex || c.kind !== 'decimal' || c.depthHint < 2) continue;
+    const m = /^(\d+)\./.exec(c.title);
+    if (!m) continue;
+    const topNum = Number.parseInt(m[1], 10);
+    if (!Number.isInteger(topNum) || topNum < 1 || topNum > 50) continue;
+    const existing = subClausePageRange.get(topNum);
+    if (!existing) {
+      subClausePageRange.set(topNum, { minPage: c.pageNumber, maxPage: c.pageNumber, count: 1 });
+    } else {
+      existing.minPage = Math.min(existing.minPage, c.pageNumber);
+      existing.maxPage = Math.max(existing.maxPage, c.pageNumber);
+      existing.count++;
+    }
+  }
+
+  interface L1ScoredItem {
+    candIdx: number;
+    cand: CandidateHeading;
+    num: number;
+    score: number;
+  }
+
+  const validItems: L1ScoredItem[] = [];
+  const droppedCandIndices = new Set<number>();
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const cand = candidates[idx];
+    if (cand.inAnnex || cand.kind !== 'decimal' || cand.depthHint !== 1) continue;
+    const num =
+      cand.l1Number ?? Number.parseInt(/^(\d+)\.?\s+/.exec(normalizeUnicode(cand.title))?.[1] ?? '', 10);
+    if (!Number.isInteger(num) || num < 1 || num > 50) continue;
+
+    const ownSub = subClausePageRange.get(num);
+    const prevSub = subClausePageRange.get(num - 1);
+    if (
+      cand.ocrProvisionalL1 &&
+      ((ownSub && cand.pageNumber > ownSub.minPage) ||
+        (prevSub && cand.pageNumber < prevSub.minPage))
+    ) {
+      droppedCandIndices.add(idx);
+      continue;
+    }
+
+    let score = 0;
+    if (!cand.ocrProvisionalL1) score += 10;
+    if (ownSub && cand.pageNumber <= ownSub.minPage && ownSub.minPage - cand.pageNumber <= 2) {
+      score += 8;
+    }
+    if (CANONICAL_TCVN_L1_KEYWORD_RE.test(normalizeUnicode(cand.title))) {
+      score += 4;
+    }
+    if (cand.hasVerticalGapAbove) score += 2;
+    if (cand.hasTrailingDot) score += 1;
+    if (cand.ocrProvisionalL1 && cand.pageHasFigureCaption && !ownSub) {
+      score -= 3;
+    }
+
+    validItems.push({ candIdx: idx, cand, num, score });
+  }
+
+  interface DpState {
+    score: number;
+    len: number;
+    prev: number;
+  }
+
+  const dp: Array<DpState | null> = new Array(validItems.length).fill(null);
+  let bestIdx = -1;
+
+  for (let k = 0; k < validItems.length; k++) {
+    const cur = validItems[k];
+    if (cur.num <= 4) {
+      dp[k] = { score: cur.score, len: 1, prev: -1 };
+    }
+    for (let j = 0; j < k; j++) {
+      const prevState = dp[j];
+      if (!prevState) continue;
+      const a = validItems[j].num;
+      const b = cur.num;
+      if (b <= a || b - a > 5) continue;
+      const transition = b === a + 1 ? 6 : -2 * (b - a - 1);
+      const nextScore = prevState.score + cur.score + transition;
+      const nextLen = prevState.len + 1;
+      const existing = dp[k];
+      if (
+        !existing ||
+        nextScore > existing.score ||
+        (nextScore === existing.score && nextLen > existing.len)
+      ) {
+        dp[k] = { score: nextScore, len: nextLen, prev: j };
+      }
+    }
+
+    const st = dp[k];
+    if (st) {
+      const bestSt = bestIdx >= 0 ? dp[bestIdx] : null;
+      if (
+        !bestSt ||
+        st.score > bestSt.score ||
+        (st.score === bestSt.score && st.len > bestSt.len)
+      ) {
+        bestIdx = k;
+      }
+    }
+  }
+
+  const winningChainCandIndices = new Set<number>();
+  let chainLen = 0;
+  let walk = bestIdx;
+  while (walk >= 0) {
+    chainLen++;
+    winningChainCandIndices.add(validItems[walk].candIdx);
+    walk = dp[walk]?.prev ?? -1;
+  }
+
+  const kept: CandidateHeading[] = [];
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const cand = candidates[idx];
+    if (!cand.ocrProvisionalL1) {
+      kept.push(cand);
+      continue;
+    }
+
+    const num =
+      cand.l1Number ?? Number.parseInt(/^(\d+)\.?\s+/.exec(normalizeUnicode(cand.title))?.[1] ?? '', 10);
+    const inChain = !droppedCandIndices.has(idx) && winningChainCandIndices.has(idx);
+    const hasSubClause = Number.isInteger(num) && subClausePageRange.has(num);
+
+    if (inChain && (chainLen >= 2 || hasSubClause)) {
+      kept.push(cand);
+    } else {
+      suspiciousNodes.push({
+        title: cand.title,
+        page_pdf: cand.pageNumber,
+        level: cand.depthHint,
+        source: 'body_headings',
+        reason: 'filtered_ocr_non_monotonic_list_item',
+      });
+    }
+  }
+
+  return kept;
 }
 
 /**
@@ -431,6 +688,7 @@ export function extractBodyHeadings(
   const goodPages = pages.filter((p) => {
     if (p.quality !== 'good') return false;
     if (!excludedSet.has(p.pageNumber)) return true;
+    if (isOcrPage(p)) return false;
     return p.lines.some((l) => l.isTocLine === true) && p.lines.some((l) => !l.isHeaderFooter && !l.isTocLine);
   });
   if (goodPages.length === 0) {
@@ -589,6 +847,45 @@ export function extractBodyHeadings(
 
       if (DOT_LEADER_TRAILING_PAGE_RE.test(mergedText)) continue;
 
+      // Chặn đoạn văn điều khoản đánh số OCR tràn hết lề phải rồi xuống dòng nối chữ thường ("8.1.2 Khi tính toán thấm...\ncác điều kiện...")
+      if (
+        isOcrLine(line) &&
+        !line.isBold &&
+        line.fontSize < bodyFontSize * 1.05 &&
+        !line.isAllCaps &&
+        /^\d+(?:\.\d+)*\.?\s+/.test(text)
+      ) {
+        const pageRightThreshold = page.width > 0 ? page.width * 0.78 : 464;
+        const nextUnconsumedIdx = i + consumed + 1;
+        const firstNextLine = i + 1 < lines.length ? lines[i + 1] : null;
+        if (consumed === 0 && firstNextLine) {
+          const nextNorm = normalizeUnicode(firstNextLine.text);
+          const vGap = line.y - firstNextLine.y;
+          if (
+            line.xEnd >= pageRightThreshold &&
+            vGap >= 0 &&
+            vGap <= Math.max(line.fontSize, firstNextLine.fontSize) * 1.9 &&
+            /^\p{Ll}/u.test(nextNorm) &&
+            (/[.;:]$/.test(nextNorm) || mergedText.length + nextNorm.length > 130)
+          ) {
+            continue;
+          }
+        } else if (consumed > 0 && nextUnconsumedIdx < lines.length) {
+          const prevConsumedLine = lines[i + consumed];
+          const afterLine = lines[nextUnconsumedIdx];
+          const afterNorm = normalizeUnicode(afterLine.text);
+          const vGapAfter = prevConsumedLine.y - afterLine.y;
+          if (
+            line.xEnd >= pageRightThreshold &&
+            vGapAfter >= 0 &&
+            vGapAfter <= Math.max(prevConsumedLine.fontSize, afterLine.fontSize) * 1.9 &&
+            /^\p{Ll}/u.test(afterNorm)
+          ) {
+            continue;
+          }
+        }
+      }
+
       const classified = classifyLine(
         mergedText,
         line,
@@ -602,8 +899,15 @@ export function extractBodyHeadings(
 
       if (!classified) continue;
 
-      // Chặn chú giải hình đánh số ("1 Khung phun nước", "8 Nhiệt độ...") trên trang có Hình khi không lớn hơn thân bài và không đậm
+      if (classified.ocrProvisionalL1 && classified.l1Number !== undefined) {
+        if (isInTightNumberedList(lines, i, classified.l1Number, bodyFontSize)) {
+          continue;
+        }
+      }
+
+      // Chặn chú giải hình đánh số ("1 Khung phun nước", "8 Nhiệt độ...") trên trang có Hình khi không lớn hơn thân bài và không đậm (giữ lại ocrProvisionalL1 để DP toàn cục xử lý)
       if (
+        !classified.ocrProvisionalL1 &&
         pageHasFigureCaption &&
         classified.kind === 'decimal' &&
         classified.depthHint === 1 &&
@@ -640,6 +944,10 @@ export function extractBodyHeadings(
         continue;
       }
 
+      const hasVerticalGapAbove =
+        i === 0 || lines[i - 1].y - line.y >= bodyFontSize * 1.55;
+      const hasTrailingDot = /^\d+\.\s+/.test(mergedText);
+
       candidates.push({
         title: cleaned.title,
         kind: classified.kind,
@@ -655,35 +963,46 @@ export function extractBodyHeadings(
         inAnnex: inAnnexZone,
         annexId: currentAnnexId,
         confidence: classified.confidence,
+        ...(classified.ocrProvisionalL1
+          ? {
+              ocrProvisionalL1: true,
+              l1Number: classified.l1Number,
+              hasVerticalGapAbove,
+              pageHasFigureCaption,
+              hasTrailingDot,
+            }
+          : {}),
       });
 
       i += consumed;
     }
   }
 
+  const resolvedCandidates = resolveOcrProvisionalLevel1Headings(candidates, suspiciousNodes);
+
   // Loại dòng tên phần của bộ tiêu chuẩn trên trang bìa/tiêu đề ("PHẦN 1: YÊU CẦU CHUNG", "Phần 2: ...")
   // khi tài liệu chỉ có 1 số Phần duy nhất ở đầu sách (<= tr.5) và thân bài dùng hệ mục thập phân 1, 2, 3...
   const phanNumbers = new Set(
-    candidates
+    resolvedCandidates
       .filter((c) => c.kind === 'phan')
       .map((c) => /^Phần\s+(\d+)\s*:/i.exec(c.title)?.[1])
       .filter((x): x is string => Boolean(x))
   );
-  const mainDecimalL1Count = candidates.filter(
+  const mainDecimalL1Count = resolvedCandidates.filter(
     (c) => !c.inAnnex && c.kind === 'decimal' && c.depthHint === 1
   ).length;
   const isSinglePartCoverSubtitle =
     phanNumbers.size === 1 &&
     mainDecimalL1Count >= 2 &&
-    candidates.filter((c) => c.kind === 'phan').every((c) => c.pageNumber <= 8 && /^Phần\s+\d+\s*:/i.test(c.title));
+    resolvedCandidates.filter((c) => c.kind === 'phan').every((c) => c.pageNumber <= 8 && /^Phần\s+\d+\s*:/i.test(c.title));
 
   // Lọc đơn điệu cho Điều N (reset ngữ cảnh hoàn toàn mỗi khi mở một Phụ lục / Annex mới)
   const filteredByDieuOrder: CandidateHeading[] = [];
   let lastDieuNum = 0;
   let lastAnnexId = 0;
 
-  for (let idx = 0; idx < candidates.length; idx++) {
-    const c = candidates[idx];
+  for (let idx = 0; idx < resolvedCandidates.length; idx++) {
+    const c = resolvedCandidates[idx];
     if (isSinglePartCoverSubtitle && c.kind === 'phan') {
       continue;
     }
@@ -704,7 +1023,7 @@ export function extractBodyHeadings(
 
     const n = c.dieuNumber;
     if (lastDieuNum === 0) {
-      if (n <= 5 || candidates.slice(idx + 1, idx + 4).some((x) => x.kind === 'dieu' && x.annexId === c.annexId && (x.dieuNumber ?? 0) > n)) {
+      if (n <= 5 || resolvedCandidates.slice(idx + 1, idx + 4).some((x) => x.kind === 'dieu' && x.annexId === c.annexId && (x.dieuNumber ?? 0) > n)) {
         lastDieuNum = n;
         filteredByDieuOrder.push(c);
       } else {
@@ -722,7 +1041,7 @@ export function extractBodyHeadings(
     if (n > lastDieuNum) {
       // Nếu nhảy vọt quá xa (> 15) nhưng Điều tiếp theo cùng nhánh lại quay về gần lastDieuNum -> trích dẫn giả
       if (n - lastDieuNum > 15) {
-        const nextDieu = candidates.slice(idx + 1, idx + 6).find((x) => x.kind === 'dieu' && x.annexId === c.annexId);
+        const nextDieu = resolvedCandidates.slice(idx + 1, idx + 6).find((x) => x.kind === 'dieu' && x.annexId === c.annexId);
         if (nextDieu?.dieuNumber !== undefined && nextDieu.dieuNumber < n && nextDieu.dieuNumber >= lastDieuNum) {
           suspiciousNodes.push({
             title: c.title,
@@ -744,7 +1063,7 @@ export function extractBodyHeadings(
       }
       // Cho phép reset về Điều 1 khi đi sau Phụ lục/Chương/mẫu con trong phụ lục và có Điều 2 nối tiếp
       const prevCand = filteredByDieuOrder[filteredByDieuOrder.length - 1];
-      const nextDieu = candidates.slice(idx + 1, idx + 4).find((x) => x.kind === 'dieu' && x.annexId === c.annexId);
+      const nextDieu = resolvedCandidates.slice(idx + 1, idx + 4).find((x) => x.kind === 'dieu' && x.annexId === c.annexId);
       const isValidAnnexReset =
         n === 1 &&
         prevCand &&

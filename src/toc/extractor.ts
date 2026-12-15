@@ -160,7 +160,7 @@ export async function extractPdfToc(
         } else if (ocrRes.ocrPagesProcessed > 0) {
           finalPrintedToc = ocrRes.printedToc;
           let ocrBodyHeadings = bodyHeadings;
-          if (!finalPrintedToc.isUsable) {
+          if (!finalPrintedToc.isUsable || !ocrRes.ocrTargetedPrintedToc) {
             ocrBodyHeadings = extractBodyHeadings(loaded.pages, ocrRes.tocPages);
           }
           combined = combineTocSources({

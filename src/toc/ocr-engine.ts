@@ -52,12 +52,18 @@ export interface OcrPageResult {
   durationMs: number;
 }
 
+export interface OcrPageRunOptions {
+  dpi?: number;
+  cleanDotLeaders?: boolean;
+}
+
 export type OcrPageRunner = (
   pdfPath: string,
   pageNumber: number,
   pageWidth: number,
   pageHeight: number,
-  timeoutMs: number
+  timeoutMs: number,
+  runOpts?: OcrPageRunOptions
 ) => Promise<OcrPageResult>;
 
 export interface CliOcrEngineOptions {
@@ -174,6 +180,41 @@ export function isOcrHallucinationToken(rawText: string, conf: number): boolean 
   }
 
   return false;
+}
+
+const OCR_MEASUREMENT_UNIT_START_RE =
+  /^(?:MPa|kPa|Pa|kN|Hz|kHz|MHz|GHz|dB|°C|[NVWAKC])(?![\p{L}])/u;
+
+/**
+ * Chuẩn hóa các lỗi nhận diện OCR phổ biến trên văn bản tiêu chuẩn TCVN tiếng Việt:
+ * - "Phụ Iục" / "Phụ 1ục" / "PHỤ IỤC" -> "Phụ lục" / "PHỤ LỤC"
+ * - Dấu phẩy thay dấu chấm ở đầu số hiệu điều khoản ("3,1. Đường viền" -> "3.1. Đường viền",
+ *   "A,2 Tính toán" -> "A.2 Tính toán"), trừ đơn vị đo ("3,5 MPa ...", "12,4 kN ...")
+ * - Dấu cách lạc trước dấu chấm cuối số hiệu ("8 . Đường viền" -> "8. Đường viền")
+ */
+export function normalizeOcrLineText(rawText: string): string {
+  let text = normalizeUnicode(rawText);
+  if (!text) return '';
+
+  text = text
+    .replace(/\bPHỤ\s+[Il1]ỤC(?=\s|[.:–—-]|$)/g, 'PHỤ LỤC')
+    .replace(/\b(Phụ|phụ|PHỤ)\s+[Il1]ục(?=\s|[.:–—-]|$)/g, '$1 lục')
+    .replace(/\b(Phụ|phụ)\s+[Il1]Ục(?=\s|[.:–—-]|$)/g, '$1 lục');
+
+  const decComma = /^(\d+(?:[.,]\d+)+)(\.?)\s+([\p{Lu}].*)$/u.exec(text);
+  if (decComma && decComma[1].includes(',') && !OCR_MEASUREMENT_UNIT_START_RE.test(decComma[3])) {
+    text = `${decComma[1].replace(/,/g, '.')}${decComma[2]} ${decComma[3]}`;
+  } else {
+    const annexComma = /^([A-Z]),(\d+(?:[.,]\d+)*)(\.?)\s+([\p{Lu}].*)$/u.exec(text);
+    if (annexComma && !OCR_MEASUREMENT_UNIT_START_RE.test(annexComma[4])) {
+      text = `${annexComma[1]}.${annexComma[2].replace(/,/g, '.')}${annexComma[3]} ${annexComma[4]}`;
+    }
+  }
+
+  text = text.replace(/^(\d+(?:\.\d+)*)\s+\.(\s+[\p{Lu}].*)$/u, '$1.$2');
+  text = text.replace(/^([A-Z]\.\d+(?:\.\d+)*)\s+\.(\s+[\p{Lu}].*)$/u, '$1.$2');
+
+  return text;
 }
 
 /**
@@ -336,7 +377,8 @@ export function parseTesseractTsv(
 export async function spawnProcess(
   bin: string,
   args: string[],
-  timeoutMs: number
+  timeoutMs: number,
+  env?: NodeJS.ProcessEnv
 ): Promise<OcrExecResult> {
   const effectiveTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : 1;
   return await new Promise<OcrExecResult>((resolve, reject) => {
@@ -350,6 +392,7 @@ export async function spawnProcess(
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(env ? { env } : {}),
     });
 
     const timer = setTimeout(() => {
@@ -428,12 +471,16 @@ export function createCliOcrSession(opts: CliOcrEngineOptions = {}): {
     pageNumber: number,
     pageWidth: number,
     pageHeight: number,
-    timeoutMs: number
+    timeoutMs: number,
+    runOpts?: OcrPageRunOptions
   ): Promise<OcrPageResult> => {
     assertSafeAbsPath(pdfPath, 'pdfPath');
     if (!Number.isInteger(pageNumber) || pageNumber < 1) {
       throw new OcrExecutionError(`Số trang OCR không hợp lệ: ${pageNumber}`);
     }
+
+    const effectiveDpi = runOpts?.dpi !== undefined ? clampDpi(runOpts.dpi) : dpi;
+    const shouldCleanDots = runOpts?.cleanDotLeaders !== false;
 
     const t0 = performance.now();
     const dir = await ensureTempDir();
@@ -447,7 +494,7 @@ export function createCliOcrSession(opts: CliOcrEngineOptions = {}): {
         [
           '-gray',
           '-r',
-          String(dpi),
+          String(effectiveDpi),
           '-f',
           String(pageNumber),
           '-l',
@@ -471,18 +518,25 @@ export function createCliOcrSession(opts: CliOcrEngineOptions = {}): {
         throw new OcrExecutionError(`pdftoppm không tạo được ảnh PGM cho trang ${pageNumber}`);
       }
 
-      const rawPgm = await readFile(pgmPath);
-      const cleanedPgm = cleanPgmDotLeadersBuffer(rawPgm, dpi);
-      if (cleanedPgm.erasedChains > 0) {
-        await writeFile(pgmPath, cleanedPgm.buffer);
+      if (shouldCleanDots) {
+        const rawPgm = await readFile(pgmPath);
+        const cleanedPgm = cleanPgmDotLeadersBuffer(rawPgm, effectiveDpi);
+        if (cleanedPgm.erasedChains > 0) {
+          await writeFile(pgmPath, cleanedPgm.buffer);
+        }
       }
 
       const elapsedRender = Math.round(performance.now() - t0);
       const remainingTimeout = Math.max(1000, Math.floor(timeoutMs - elapsedRender));
+      const tesseractEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        OMP_THREAD_LIMIT: process.env.OMP_THREAD_LIMIT ?? '1',
+      };
       const ocrRes = await spawnProcess(
         tesseractBin,
         [pgmPath, 'stdout', '-l', lang, '--oem', '1', '--psm', '6', 'tsv'],
-        remainingTimeout
+        remainingTimeout,
+        tesseractEnv
       );
 
       if (ocrRes.exitCode !== 0) {
@@ -497,7 +551,7 @@ export function createCliOcrSession(opts: CliOcrEngineOptions = {}): {
         );
       }
 
-      const runs = parseTesseractTsv(ocrRes.stdout, pageWidth, pageHeight, dpi);
+      const runs = parseTesseractTsv(ocrRes.stdout, pageWidth, pageHeight, effectiveDpi);
       return {
         pageNumber,
         runs,
