@@ -6,7 +6,8 @@ const app = await createApp({
   config: cfg,
   previewJob: cfg.previewJobEnabled,
   codeCheckJob: cfg.codeCheckJobEnabled,
-  tocJob: cfg.tocJobEnabled
+  tocJob: cfg.tocJobEnabled,
+  docxRenderJob: cfg.docxRenderJobEnabled
 });
 
 try {

@@ -1,8 +1,13 @@
 import type pg from 'pg';
 import type { AppConfig } from '../config.js';
 import type { LocalDiskStorage } from '../storage/local-disk.js';
+import { DOCX_MIME, PDF_MIME } from '../files/docx-to-pdf.js';
 import { hasPdfEncryptMarker, isEncryptedPdfError } from '../previews/pdf-preview.js';
-import { extractPdfTextFromFirstPages, pdfTextContainsCode } from '../previews/pdf-text.js';
+import {
+  extractPdfTextFromFirstPages,
+  extractPdfTextWithPdfjs,
+  pdfTextContainsCode
+} from '../previews/pdf-text.js';
 import { decryptPdfWithQpdf, type QpdfRunner } from '../previews/qpdf.js';
 import { lightNormalizeCode } from './light-normalize.js';
 
@@ -23,6 +28,8 @@ export interface CodeCheckFileRow {
   id: string;
   document_id: string;
   storage_path: string;
+  rendered_pdf_path?: string | null;
+  render_status?: string | null;
   mime_type: string;
   file_size: string | number;
 }
@@ -36,8 +43,6 @@ export interface CodeCheckStandardInfo {
 
 export type CodeCheckOutcome = 'found' | 'not_found' | 'failed' | 'skipped';
 export type CodeCheckLogFn = (message: string) => void;
-
-const PDF_MIME = 'application/pdf';
 
 function truncateError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
@@ -104,14 +109,23 @@ export async function processCodeCheckFile(
   qpdfOpts?: { runner?: QpdfRunner }
 ): Promise<CodeCheckOutcome> {
   try {
-    if (row.mime_type !== PDF_MIME) {
+    const isPdf = row.mime_type === PDF_MIME;
+    const isRenderedDocx =
+      row.mime_type === DOCX_MIME &&
+      Boolean(row.rendered_pdf_path) &&
+      (row.render_status === 'ready' || row.render_status === undefined);
+
+    if (!isPdf && !isRenderedDocx) {
       await finishCheck(pool, row.id, 'failed', 'Định dạng không phải PDF — không kiểm tra được mã');
       return 'failed';
     }
+    const pdfStoragePath = isRenderedDocx ? row.rendered_pdf_path! : row.storage_path;
     const maxBytes = cfg.previewMaxFileMb * 1024 * 1024;
-    const fileSize = Number(row.file_size);
-    if (Number.isFinite(fileSize) && fileSize > maxBytes) {
-      throw new Error(`File vượt quá giới hạn xử lý kiểm tra mã (${cfg.previewMaxFileMb} MB)`);
+    if (!isRenderedDocx) {
+      const fileSize = Number(row.file_size);
+      if (Number.isFinite(fileSize) && fileSize > maxBytes) {
+        throw new Error(`File vượt quá giới hạn xử lý kiểm tra mã (${cfg.previewMaxFileMb} MB)`);
+      }
     }
 
     const deadline = Date.now() + cfg.codeCheckTimeoutMs;
@@ -119,7 +133,8 @@ export async function processCodeCheckFile(
 
     const found = await withTimeout(
       (async () => {
-        const original = await storage.readBytes(row.storage_path, maxBytes);
+        const original = await storage.readBytes(pdfStoragePath, maxBytes);
+        let pdfBytesForText = original;
         let text: string;
         try {
           text = await extractPdfTextFromFirstPages(original, cfg.codeCheckPages);
@@ -129,19 +144,28 @@ export async function processCodeCheckFile(
           // trích chữ xong xóa ngay — bản giải mã không bao giờ được lưu lại.
           const tempOutPath = await storage.createTempPath();
           try {
-            await decryptPdfWithQpdf(storage.resolvePath(row.storage_path), tempOutPath, {
+            await decryptPdfWithQpdf(storage.resolvePath(pdfStoragePath), tempOutPath, {
               qpdfPath: cfg.qpdfPath,
               timeoutMs: remainingMs(),
               runner: qpdfOpts?.runner
             });
             const { readFile } = await import('node:fs/promises');
             const decrypted = await readFile(tempOutPath);
+            pdfBytesForText = decrypted;
             text = await extractPdfTextFromFirstPages(decrypted, cfg.codeCheckPages);
           } finally {
             await storage.discardTemp(tempOutPath);
           }
         }
-        return pdfTextContainsCode(text, codeCandidatesFor(info));
+        const candidates = codeCandidatesFor(info);
+        if (pdfTextContainsCode(text, candidates)) return true;
+
+        try {
+          const pdfjsText = await extractPdfTextWithPdfjs(pdfBytesForText, cfg.codeCheckPages);
+          return pdfTextContainsCode(pdfjsText, candidates);
+        } catch {
+          return false;
+        }
       })(),
       cfg.codeCheckTimeoutMs,
       `code-check file ${row.id}`
@@ -186,12 +210,14 @@ export async function claimNextCodeCheckJob(pool: pg.Pool): Promise<CodeCheckFil
      WHERE id = (
        SELECT df.id FROM document_files df
        JOIN documents d ON d.id = df.document_id
-       WHERE df.code_check_status = 'pending' AND d.standard_id IS NOT NULL
+       WHERE df.code_check_status = 'pending'
+         AND d.standard_id IS NOT NULL
+         AND (df.render_status IS NULL OR df.render_status = 'ready')
        ORDER BY df.created_at ASC
        FOR UPDATE OF df SKIP LOCKED
        LIMIT 1
      )
-     RETURNING id, document_id, storage_path, mime_type, file_size`
+     RETURNING id, document_id, storage_path, rendered_pdf_path, render_status, mime_type, file_size`
   );
   return (res.rows[0] as CodeCheckFileRow | undefined) ?? null;
 }

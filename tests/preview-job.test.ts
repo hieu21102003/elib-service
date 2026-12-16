@@ -45,7 +45,7 @@ class FakePreviewDb {
 
     if (s.startsWith("UPDATE document_files SET preview_status = 'processing'")) {
       const pending = [...this.files.values()]
-        .filter((f) => f.preview_status === 'pending')
+        .filter((f) => f.preview_status === 'pending' && (f.render_status == null || f.render_status === 'ready'))
         .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
       if (pending.length === 0) return { rows: [], rowCount: 0 };
       const row = pending[0];
@@ -101,7 +101,11 @@ class FakePreviewDb {
       const limitMatch = s.match(/LIMIT (\d+)/);
       const limit = limitMatch ? Number(limitMatch[1]) : Number.POSITIVE_INFINITY;
       const rows = [...this.files.values()]
-        .filter((f) => f.preview_status === null || f.preview_status === undefined || f.preview_status === 'pending')
+        .filter(
+          (f) =>
+            (f.preview_status === null || f.preview_status === undefined || f.preview_status === 'pending') &&
+            (f.render_status == null || f.render_status === 'ready')
+        )
         .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
         .slice(0, limit)
         .map((f) => ({ ...f }));

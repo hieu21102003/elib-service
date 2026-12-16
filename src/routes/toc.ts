@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { isActiveUser, type CurrentUser } from '../auth/session.js';
 import type { AppConfig } from '../config.js';
 import { badRequest, forbidden, notFound, unauthorized } from '../errors.js';
+import { DOCX_MIME, PDF_MIME } from '../files/docx-to-pdf.js';
 import { canPreview, canViewFull } from '../previews/permissions.js';
 import { normalizeUnicode } from '../toc/normalize.js';
 import { canManageToc } from '../toc/permissions.js';
@@ -19,7 +20,17 @@ import {
 import { TOC_ALGORITHM_VERSION, TOC_SCHEMA_VERSION } from '../toc/version.js';
 import { getCurrentUser } from './auth.js';
 
-const PDF_MIME = 'application/pdf';
+function isTocSupportedFile(row: {
+  mime_type: string | null;
+  render_status?: string | null;
+  rendered_pdf_path?: string | null;
+}): boolean {
+  if (row.mime_type === PDF_MIME) return true;
+  return (
+    row.mime_type === DOCX_MIME &&
+    (row.render_status != null || Boolean(row.rendered_pdf_path))
+  );
+}
 
 interface DocFileTocRow {
   doc_id: string;
@@ -34,6 +45,8 @@ interface DocFileTocRow {
   uploaded_by: string | null;
   uploaded_at: Date | string | null;
   mime_type: string | null;
+  render_status?: string | null;
+  rendered_pdf_path?: string | null;
   page_count: number | null;
   preview_pages: number | null;
   toc_file_id: string | null;
@@ -60,6 +73,8 @@ interface AdminFileTocRow {
   uploaded_at: Date | string | null;
   original_filename: string;
   mime_type: string;
+  render_status?: string | null;
+  rendered_pdf_path?: string | null;
   page_count: number | null;
   toc_file_id: string | null;
   job_status: TocJobStatus | null;
@@ -120,14 +135,14 @@ async function loadCurrentDocFileToc(pool: pg.Pool, docId: string): Promise<DocF
   const res = await pool.query(
     `SELECT d.id AS doc_id, d.status, d.visibility, d.standard_id, d.current_file_id, d.created_by,
             f.id AS file_id, f.version, f.version_label, f.uploaded_by, f.uploaded_at,
-            f.mime_type, f.page_count, f.preview_pages,
+            f.mime_type, f.render_status, f.rendered_pdf_path, f.page_count, f.preview_pages,
             t.file_id AS toc_file_id, t.job_status, t.auto_status, t.auto_strategy,
             t.auto_flags, t.auto_payload, t.algorithm_version,
             t.manual_override, t.manual_payload
      FROM documents d
      LEFT JOIN LATERAL (
        SELECT df.id, df.version, df.version_label, df.uploaded_by, df.uploaded_at,
-              df.mime_type, df.page_count, df.preview_pages
+              df.mime_type, df.render_status, df.rendered_pdf_path, df.page_count, df.preview_pages
        FROM document_files df
        WHERE df.document_id = d.id
        ORDER BY (df.id = d.current_file_id) DESC, df.version DESC, df.created_at DESC
@@ -148,7 +163,7 @@ async function loadSpecificDocFileToc(
   const res = await pool.query(
     `SELECT d.id AS doc_id, d.status, d.visibility, d.standard_id, d.current_file_id, d.created_by,
             df.id AS file_id, df.version, df.version_label, df.uploaded_by, df.uploaded_at,
-            df.mime_type, df.page_count, df.preview_pages,
+            df.mime_type, df.render_status, df.rendered_pdf_path, df.page_count, df.preview_pages,
             t.file_id AS toc_file_id, t.job_status, t.auto_status, t.auto_strategy,
             t.auto_flags, t.auto_payload, t.algorithm_version,
             t.manual_override, t.manual_payload
@@ -166,7 +181,7 @@ async function loadAdminFileToc(pool: pg.Pool, fileId: string): Promise<AdminFil
     `SELECT df.id AS file_id, df.document_id, d.standard_id, d.current_file_id,
             d.title AS document_title, s.code_display AS standard_code_display,
             df.version, df.version_label, df.uploaded_by, df.uploaded_at,
-            df.original_filename, df.mime_type, df.page_count,
+            df.original_filename, df.mime_type, df.render_status, df.rendered_pdf_path, df.page_count,
             t.file_id AS toc_file_id, t.job_status, t.attempts, t.locked_at, t.last_error,
             t.auto_status, t.auto_strategy, t.auto_flags, t.auto_payload,
             t.algorithm_version, t.extracted_at,
@@ -231,7 +246,7 @@ function formatPublicTocResponse(row: DocFileTocRow, user: CurrentUser | null) {
     needsOcrPages = row.auto_payload?.needsOcrPages ?? [];
     nodes = row.manual_payload!.nodes.map(mapNodeWithLock);
   } else if (
-    row.mime_type !== PDF_MIME ||
+    !isTocSupportedFile(row) ||
     row.job_status === 'unsupported' ||
     row.auto_status === 'unsupported'
   ) {
@@ -241,13 +256,17 @@ function formatPublicTocResponse(row: DocFileTocRow, user: CurrentUser | null) {
     strategy = row.auto_strategy ?? 'unsupported';
   } else if (!row.toc_file_id) {
     state = 'not_enabled';
-  } else if (row.job_status === 'pending' || row.job_status === 'processing') {
-    state = 'processing';
-  } else if (row.job_status === 'failed' || row.auto_status === 'failed') {
+  } else if (
+    row.job_status === 'failed' ||
+    row.auto_status === 'failed' ||
+    (row.mime_type === DOCX_MIME && row.render_status === 'failed')
+  ) {
     state = 'failed';
     effectiveSource = 'auto';
     status = 'failed';
     strategy = row.auto_strategy ?? 'failed';
+  } else if (row.job_status === 'pending' || row.job_status === 'processing') {
+    state = 'processing';
   } else {
     // job_status === 'done'
     state = 'ready';
@@ -275,6 +294,7 @@ function formatPublicTocResponse(row: DocFileTocRow, user: CurrentUser | null) {
         version_label: row.version_label,
         uploaded_by: row.uploaded_by,
         uploaded_at: row.uploaded_at,
+        render_status: row.render_status ?? null,
         page_count: row.page_count ?? row.auto_payload?.totalPages ?? null,
         preview_pages: row.preview_pages,
       },
@@ -356,8 +376,10 @@ export function registerTocRoutes(
     }
     const q = parsed.data;
     const params: unknown[] = [];
-    const where: string[] = ['df.mime_type = $1'];
-    params.push(PDF_MIME);
+    const where: string[] = [
+      '(df.mime_type = $1 OR (df.mime_type = $2 AND df.render_status IS NOT NULL))',
+    ];
+    params.push(PDF_MIME, DOCX_MIME);
 
     if (q.auto_status) {
       params.push(q.auto_status);
@@ -399,7 +421,7 @@ export function registerTocRoutes(
     const listParams = [...params, q.limit, q.offset];
     const listRes = await pool.query(
       `SELECT df.id AS file_id, df.document_id, df.version, df.version_label,
-              df.uploaded_by, df.uploaded_at, df.original_filename, df.mime_type, df.page_count,
+              df.uploaded_by, df.uploaded_at, df.original_filename, df.mime_type, df.render_status, df.page_count,
               d.title AS document_title, d.standard_id,
               (d.current_file_id = df.id) AS is_current_version,
               s.code_display AS standard_code_display,
@@ -449,6 +471,7 @@ export function registerTocRoutes(
       uploaded_at: row.uploaded_at,
       original_filename: row.original_filename,
       mime_type: row.mime_type,
+      render_status: row.render_status ?? null,
       page_count: row.page_count,
       job_status: row.job_status,
       attempts: row.attempts ?? 0,
@@ -524,7 +547,7 @@ export function registerTocRoutes(
       nodes: normalizedNodes,
     };
 
-    const initialJobStatus: TocJobStatus = row.mime_type === PDF_MIME ? 'pending' : 'unsupported';
+    const initialJobStatus: TocJobStatus = isTocSupportedFile(row) ? 'pending' : 'unsupported';
     await pool.query(
       `INSERT INTO document_file_tocs
          (file_id, job_status, manual_override, manual_payload, manual_updated_by, manual_updated_at, updated_at)
@@ -687,10 +710,25 @@ export function registerTocRoutes(
     const row = await loadAdminFileToc(pool, fileId);
     if (!row) throw notFound('Không tìm thấy file tài liệu');
 
-    if (row.mime_type !== PDF_MIME) {
+    if (!isTocSupportedFile(row)) {
       throw badRequest(
         'TOC_UNSUPPORTED_FORMAT',
-        'Chỉ hỗ trợ trích xuất lại mục lục cho file PDF.'
+        'Chỉ hỗ trợ trích xuất lại mục lục cho file PDF hoặc DOCX tiêu chuẩn.'
+      );
+    }
+
+    if (row.mime_type === DOCX_MIME && row.render_status === 'failed') {
+      await pool.query(
+        `UPDATE document_files
+         SET render_status = 'pending',
+             render_error = NULL,
+             render_locked_at = NULL,
+             preview_status = CASE WHEN preview_status = 'failed' THEN 'pending' ELSE preview_status END,
+             preview_error = CASE WHEN preview_status = 'failed' THEN NULL ELSE preview_error END,
+             code_check_status = CASE WHEN code_check_status = 'failed' THEN 'pending' ELSE code_check_status END,
+             code_check_error = CASE WHEN code_check_status = 'failed' THEN NULL ELSE code_check_error END
+         WHERE id = $1`,
+        [fileId]
       );
     }
 

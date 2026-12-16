@@ -36,7 +36,8 @@ const metadataSchema = z.object({
   status: z.enum(['draft', 'published', 'hidden']).default('draft'),
   // File tiêu chuẩn: mã như trang chi tiết đang hiển thị (vd "TCVN 14552-1:2025").
   // Có standard_code -> gắn documents.standard_id, ép visibility 'internal',
-  // price luôn NULL, chỉ nhận PDF, quyền tải lên = admin hoặc user_type=internal.
+  // price luôn NULL, nhận PDF hoặc DOCX (DOCX tự chuyển sang PDF ở job nền),
+  // quyền tải lên = admin hoặc user_type=internal.
   standard_code: z.string().trim().max(200).optional().default(''),
   standard_title_vi: z.string().trim().max(1000).optional().default(''),
   standard_title_en: z.string().trim().max(1000).optional().default(''),
@@ -87,6 +88,7 @@ interface DocumentListRow {
   uploaded_at: Date | null;
   code_check_status: string | null;
   code_checked_at: Date | null;
+  render_status?: string | null;
   file_created_at: Date | null;
   toc_job_status?: string | null;
   toc_auto_status?: string | null;
@@ -137,6 +139,7 @@ function mapDocumentListRow(row: DocumentListRow, user: CurrentUser | null) {
           uploaded_at: row.uploaded_at,
           code_check_status: row.code_check_status,
           code_checked_at: row.code_checked_at,
+          render_status: row.render_status ?? null,
           created_at: row.file_created_at,
           toc_job_status: row.toc_job_status ?? null,
           toc_status:
@@ -265,12 +268,14 @@ export function registerDocumentRoutes(
       const { displayName, extension: declaredExt } = sanitizeFilename(originalFilename);
       assertSizeWithinLimit(fileSize, cfg.maxUploadBytes);
       const detected = await detectFileTypeFromPath(tempPath, declaredExt);
-      if (isStandardUpload && detected.kind !== 'pdf') {
+      if (isStandardUpload && detected.kind !== 'pdf' && detected.kind !== 'docx') {
         throw badRequest(
           'STANDARD_FILE_MUST_BE_PDF',
-          'File tiêu chuẩn chỉ chấp nhận định dạng PDF.'
+          'File tiêu chuẩn chỉ chấp nhận định dạng PDF hoặc DOCX.'
         );
       }
+      const isStandardDocx = isStandardUpload && detected.kind === 'docx';
+      const supportsPdfPipeline = detected.kind === 'pdf' || isStandardDocx;
 
       if (meta.category_id) {
         const cat = await pool.query('SELECT id FROM categories WHERE id = $1', [meta.category_id]);
@@ -355,9 +360,9 @@ export function registerDocumentRoutes(
           const insertFile = async () => {
             const fileRes = await client.query(
               `INSERT INTO document_files
-                 (id, document_id, version, storage_path, original_filename, mime_type, file_size, checksum_sha256, page_count, preview_status, version_label, uploaded_by, code_check_status)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULL,$9,$10,$11,$12)
-               RETURNING id, document_id, version, storage_path, original_filename, mime_type, file_size, checksum_sha256, page_count, preview_status, version_label, uploaded_by, uploaded_at, code_check_status, created_at`,
+                 (id, document_id, version, storage_path, original_filename, mime_type, file_size, checksum_sha256, page_count, preview_status, version_label, uploaded_by, code_check_status, render_status)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULL,$9,$10,$11,$12,$13)
+               RETURNING id, document_id, version, storage_path, original_filename, mime_type, file_size, checksum_sha256, page_count, preview_status, version_label, uploaded_by, uploaded_at, code_check_status, render_status, created_at`,
               [
                 fileId,
                 docId,
@@ -367,16 +372,18 @@ export function registerDocumentRoutes(
                 detected.mimeType,
                 fileSize,
                 checksum,
-                // PDF -> job nền sẽ tạo bản xem trước; định dạng khác chưa hỗ trợ.
-                detected.kind === 'pdf' ? 'pending' : 'unsupported',
+                // PDF (hoặc DOCX tiêu chuẩn sau khi render PDF) -> job nền sẽ tạo bản xem trước; định dạng khác chưa hỗ trợ.
+                supportsPdfPipeline ? 'pending' : 'unsupported',
                 meta.version_label ? meta.version_label : null,
                 user.id,
                 // Chỉ file tiêu chuẩn mới vào hàng đợi kiểm tra mã.
-                isStandardUpload ? 'pending' : null
+                isStandardUpload ? 'pending' : null,
+                // Chỉ DOCX tiêu chuẩn mới vào hàng đợi chuyển đổi sang PDF full-text.
+                isStandardDocx ? 'pending' : null
               ]
             );
-            // Chỉ xếp hàng mục lục cho PDF thuộc phạm vi cấu hình (mặc định: file tiêu chuẩn).
-            if (detected.kind === 'pdf' && (isStandardUpload || !cfg.tocStandardsOnly)) {
+            // Xếp hàng mục lục cho PDF (và DOCX tiêu chuẩn sau khi render sang PDF).
+            if (supportsPdfPipeline && (isStandardUpload || !cfg.tocStandardsOnly)) {
               await client.query(
                 `INSERT INTO document_file_tocs (file_id, job_status)
                  VALUES ($1, 'pending')
@@ -474,6 +481,7 @@ export function registerDocumentRoutes(
           uploaded_by: createdFile.uploaded_by,
           uploaded_at: createdFile.uploaded_at,
           code_check_status: createdFile.code_check_status,
+          render_status: createdFile.render_status ?? null,
           created_at: createdFile.created_at
           // storage_path tương đối chỉ trả khi cần debug nội bộ? Không trả đường dẫn tuyệt đối.
         },
@@ -531,7 +539,7 @@ export function registerDocumentRoutes(
            f.id AS file_id, f.document_id AS file_document_id, f.version AS file_version,
            f.original_filename, f.mime_type, f.file_size, f.page_count,
            f.preview_pages, f.preview_status, f.version_label, f.uploaded_by,
-           f.uploaded_at, f.code_check_status, f.code_checked_at,
+           f.uploaded_at, f.code_check_status, f.code_checked_at, f.render_status,
            f.created_at AS file_created_at,
            toc.job_status AS toc_job_status, toc.auto_status AS toc_auto_status,
            toc.manual_override AS toc_manual_override, toc.algorithm_version AS toc_algorithm_version,
@@ -546,7 +554,7 @@ export function registerDocumentRoutes(
            SELECT df.id, df.document_id, df.version, df.original_filename,
                   df.mime_type, df.file_size, df.page_count, df.preview_pages,
                   df.preview_status, df.version_label, df.uploaded_by,
-                  df.uploaded_at, df.code_check_status, df.code_checked_at,
+                  df.uploaded_at, df.code_check_status, df.code_checked_at, df.render_status,
                   df.created_at
            FROM document_files df
            WHERE df.document_id = d.id

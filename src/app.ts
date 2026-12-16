@@ -26,6 +26,7 @@ import {
 import { startPreviewJob } from './previews/job.js';
 import { startCodeCheckJob } from './standards/code-check-job.js';
 import { startTocJob } from './toc/job.js';
+import { startDocxRenderJob } from './files/docx-render-job.js';
 import { SESSION_COOKIE as SESSION_COOKIE_NAME } from './auth/session.js';
 
 export interface CreateAppOptions {
@@ -50,6 +51,11 @@ export interface CreateAppOptions {
    * TOC_JOB_ENABLED=true.
    */
   tocJob?: boolean;
+  /**
+   * Bật job nền chuyển đổi DOCX tiêu chuẩn sang PDF. Mặc định TẮT khi tạo app
+   * qua createApp; server.ts bật khi DOCX_RENDER_JOB_ENABLED=true.
+   */
+  docxRenderJob?: boolean;
   /**
    * Luồng ghi log tùy chọn (test chụp audit log qua đây). Mặc định ghi
    * ra stdout như pino mặc định.
@@ -219,6 +225,13 @@ export async function createApp(opts: CreateAppOptions = {}) {
 
   if (opts.tocJob) {
     const job = startTocJob(pool, storage, cfg, (message) => app.log.info(message));
+    app.addHook('onClose', async () => {
+      job.stop();
+    });
+  }
+
+  if (opts.docxRenderJob) {
+    const job = startDocxRenderJob(pool, storage, cfg, (message) => app.log.info(message));
     app.addHook('onClose', async () => {
       job.stop();
     });

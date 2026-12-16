@@ -484,8 +484,22 @@ export function detectPrintedTocPages(pages: PageProfile[]): number[] {
   for (let i = 0; i < frontScanLimit; i++) {
     candidateWindows.push(i);
   }
-  // Nhiều văn bản Việt Nam đặt Mục lục ở những trang cuối
-  const backStart = Math.max(frontScanLimit, totalPages - 6);
+  // Nhiều văn bản Việt Nam (và file DOCX gõ lại) đặt Mục lục ở những trang cuối
+  const backWindow = Math.min(25, Math.max(12, Math.ceil(totalPages * 0.2)));
+  let backStart = Math.max(frontScanLimit, totalPages - backWindow);
+  if (backStart < totalPages) {
+    const startStats = analyzePageForToc(pages[backStart]);
+    if (!startStats.hasTocHeading && startStats.tocLineCount >= 2) {
+      let stepsBack = 0;
+      while (backStart > frontScanLimit && stepsBack < 15) {
+        const prevStats = analyzePageForToc(pages[backStart - 1]);
+        if (!prevStats.hasTocHeading && prevStats.tocLineCount < 2) break;
+        backStart--;
+        stepsBack++;
+        if (prevStats.hasTocHeading) break;
+      }
+    }
+  }
   for (let i = backStart; i < totalPages; i++) {
     candidateWindows.push(i);
   }

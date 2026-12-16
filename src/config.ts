@@ -102,6 +102,18 @@ export interface AppConfig {
   previewJobEnabled: boolean;
   /** Đường dẫn binary qpdf để xử lý PDF mã hóa có user password rỗng (QPDF_PATH, mặc định 'qpdf'). */
   qpdfPath: string;
+  /** Đường dẫn binary LibreOffice headless để chuyển DOCX tiêu chuẩn sang PDF (LIBREOFFICE_PATH, mặc định 'soffice'). */
+  libreofficePath: string;
+  /** Bật job nền chuyển đổi DOCX tiêu chuẩn sang PDF trong server (DOCX_RENDER_JOB_ENABLED, mặc định true). */
+  docxRenderJobEnabled: boolean;
+  /** Chu kỳ poll của job chuyển đổi DOCX sang PDF, ms (DOCX_RENDER_JOB_INTERVAL_MS, mặc định 5000). */
+  docxRenderJobIntervalMs: number;
+  /** Job chuyển đổi DOCX 'processing' quá số phút này được nhả lại thành 'pending' (DOCX_RENDER_LOCK_STALE_MINUTES, mặc định 15). */
+  docxRenderLockStaleMinutes: number;
+  /** Timeout chuyển đổi DOCX sang PDF cho mỗi file, ms (DOCX_RENDER_TIMEOUT_MS, mặc định 120000). */
+  docxRenderTimeoutMs: number;
+  /** File DOCX gốc lớn hơn mức này (MB) sẽ không chuyển đổi sang PDF (DOCX_RENDER_MAX_FILE_MB, mặc định 50). */
+  docxRenderMaxFileMb: number;
   /** Số trang đầu được trích chữ để kiểm tra mã chuẩn (CODE_CHECK_PAGES, mặc định 3). */
   codeCheckPages: number;
   /** Chu kỳ poll của job kiểm tra mã chuẩn, ms (CODE_CHECK_JOB_INTERVAL_MS, mặc định 5000). */
@@ -191,6 +203,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     previewFileTimeoutMs: intFromEnv('PREVIEW_FILE_TIMEOUT_MS', 60000),
     previewJobEnabled: boolFromEnv('PREVIEW_JOB_ENABLED', true),
     qpdfPath: env.QPDF_PATH?.trim() || 'qpdf',
+    libreofficePath: env.LIBREOFFICE_PATH?.trim() || 'soffice',
+    docxRenderJobEnabled: boolFromEnv('DOCX_RENDER_JOB_ENABLED', true),
+    docxRenderJobIntervalMs: intFromEnv('DOCX_RENDER_JOB_INTERVAL_MS', 5000),
+    docxRenderLockStaleMinutes: intFromEnv('DOCX_RENDER_LOCK_STALE_MINUTES', 15),
+    docxRenderTimeoutMs: intFromEnv('DOCX_RENDER_TIMEOUT_MS', 120000),
+    docxRenderMaxFileMb: intFromEnv('DOCX_RENDER_MAX_FILE_MB', 50),
     codeCheckPages: intFromEnv('CODE_CHECK_PAGES', 3),
     codeCheckJobIntervalMs: intFromEnv('CODE_CHECK_JOB_INTERVAL_MS', 5000),
     codeCheckLockStaleMinutes: intFromEnv('CODE_CHECK_LOCK_STALE_MINUTES', 15),

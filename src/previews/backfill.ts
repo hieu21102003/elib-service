@@ -40,9 +40,10 @@ export async function runBackfill(
       ? `LIMIT ${Math.floor(args.limit)}`
       : '';
   const res = await pool.query(
-    `SELECT id, document_id, version, storage_path, mime_type, file_size, page_count, preview_status
+    `SELECT id, document_id, version, storage_path, rendered_pdf_path, render_status, mime_type, file_size, page_count, preview_status
      FROM document_files
-     WHERE preview_status IS NULL OR preview_status = 'pending'
+     WHERE (preview_status IS NULL OR preview_status = 'pending')
+       AND (render_status IS NULL OR render_status = 'ready')
      ORDER BY created_at ASC
      ${limitSql}`
   );

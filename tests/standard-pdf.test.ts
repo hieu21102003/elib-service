@@ -206,6 +206,7 @@ class FakePool {
       uploaded_at: f?.uploaded_at ?? null,
       code_check_status: f?.code_check_status ?? null,
       code_checked_at: f?.code_checked_at ?? null,
+      render_status: f?.render_status ?? null,
       file_created_at: f?.created_at ?? null,
       toc_job_status: (f ? this.tocs.get(String(f.id))?.job_status : null) ?? null,
       toc_auto_status: (f ? this.tocs.get(String(f.id))?.auto_status : null) ?? null,
@@ -308,6 +309,7 @@ class FakePool {
       const candidates = [...this.files.values()]
         .filter((f) => {
           if (f.code_check_status !== 'pending') return false;
+          if (f.render_status != null && f.render_status !== 'ready') return false;
           const doc = this.documents.get(String(f.document_id));
           return !!doc?.standard_id;
         })
@@ -322,6 +324,8 @@ class FakePool {
             id: file.id,
             document_id: file.document_id,
             storage_path: file.storage_path,
+            rendered_pdf_path: file.rendered_pdf_path ?? null,
+            render_status: file.render_status ?? null,
             mime_type: file.mime_type,
             file_size: file.file_size
           }
@@ -409,7 +413,7 @@ class FakePool {
       const [
         id, document_id, version, storage_path, original_filename, mime_type,
         file_size, checksum_sha256, preview_status, version_label, uploaded_by,
-        code_check_status
+        code_check_status, render_status
       ] = params;
       const now = new Date();
       const row: Row = {
@@ -418,7 +422,8 @@ class FakePool {
         preview_path: null, preview_pages: null, preview_locked_at: null,
         preview_error: null, version_label, uploaded_by, uploaded_at: now,
         code_check_status, code_check_locked_at: null, code_checked_at: null,
-        code_check_error: null, created_at: now
+        code_check_error: null, rendered_pdf_path: null, render_status: render_status ?? null,
+        render_locked_at: null, render_error: null, created_at: now
       };
       this.files.set(String(id), row);
       return { rows: [{ ...row }] };

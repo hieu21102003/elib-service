@@ -2,6 +2,7 @@ import type pg from 'pg';
 import type { AppConfig } from '../config.js';
 import type { QpdfRunner } from '../previews/qpdf.js';
 import type { LocalDiskStorage } from '../storage/local-disk.js';
+import { DOCX_MIME, PDF_MIME } from '../files/docx-to-pdf.js';
 import { processTocFile, type TocJobRow, type TocLogFn } from './job.js';
 import type { OcrPageRunner } from './ocr-engine.js';
 import { TOC_ALGORITHM_VERSION } from './version.js';
@@ -71,7 +72,10 @@ export async function runTocBackfill(
     stateOr.push("t.job_status = 'failed'");
   }
 
-  const whereParts = ["df.mime_type = 'application/pdf'", `(${stateOr.join(' OR ')})`];
+  const whereParts = [
+    `(df.mime_type = '${PDF_MIME}' OR (df.mime_type = '${DOCX_MIME}' AND df.render_status = 'ready' AND df.rendered_pdf_path IS NOT NULL))`,
+    `(${stateOr.join(' OR ')})`
+  ];
   if (args.standardsOnly) {
     whereParts.push('d.standard_id IS NOT NULL');
   }
@@ -82,9 +86,10 @@ export async function runTocBackfill(
       : '';
 
   const res = await pool.query(
-    `SELECT df.id AS file_id, df.document_id, df.version, df.storage_path, df.mime_type,
-            df.file_size, df.page_count, COALESCE(t.attempts, 0) AS attempts,
-            d.standard_id, COALESCE(t.manual_override, false) AS manual_override
+    `SELECT df.id AS file_id, df.document_id, df.version, df.storage_path, df.rendered_pdf_path,
+            df.render_status, df.mime_type, df.file_size, df.page_count,
+            COALESCE(t.attempts, 0) AS attempts, d.standard_id,
+            COALESCE(t.manual_override, false) AS manual_override
      FROM document_files df
      JOIN documents d ON d.id = df.document_id
      LEFT JOIN document_file_tocs t ON t.file_id = df.id

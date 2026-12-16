@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
 import { AppError } from '../errors.js';
 import type { StorageService } from './types.js';
-import { originalRelativePathParts, previewRelativePathParts } from './types.js';
+import { originalRelativePathParts, previewRelativePathParts, renderedPdfRelativePathParts } from './types.js';
 
 export class LocalDiskStorage implements StorageService {
   readonly root: string;
@@ -26,6 +26,11 @@ export class LocalDiskStorage implements StorageService {
   /** Đường dẫn tương đối chuẩn cho file xem trước của một phiên bản tài liệu. */
   buildPreviewPath(docId: string, version: number): string {
     return path.join(...previewRelativePathParts(docId, version));
+  }
+
+  /** Đường dẫn tương đối chuẩn cho bản PDF chuyển đổi từ file gốc (vd .docx). */
+  buildRenderedPdfPath(docId: string, version: number, fileId: string): string {
+    return path.join(...renderedPdfRelativePathParts(docId, version, fileId));
   }
 
   /**
@@ -94,6 +99,16 @@ export class LocalDiskStorage implements StorageService {
       throw new AppError(404, 'FILE_NOT_FOUND', 'Không tìm thấy file tài liệu');
     }
     return createReadStream(absolute);
+  }
+
+  /** Lấy kích thước thực tế (byte) của một file đã lưu trên đĩa. */
+  async statSize(relativePath: string): Promise<number> {
+    const absolute = this.resolvePath(relativePath);
+    const st = await stat(absolute).catch(() => null);
+    if (!st || !st.isFile()) {
+      throw new AppError(404, 'FILE_NOT_FOUND', 'Không tìm thấy file tài liệu');
+    }
+    return st.size;
   }
 
   async delete(relativePath: string): Promise<void> {
