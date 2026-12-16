@@ -43,3 +43,8 @@ export function originalRelativePathParts(docId: string, version: number, fileId
 export function previewRelativePathParts(docId: string, version: number): string[] {
   return ['previews', docId, `v${version}`, 'preview.pdf'];
 }
+
+/** Dựng đường dẫn tương đối chuẩn cho bản PDF chuyển đổi từ file gốc (vd .docx). */
+export function renderedPdfRelativePathParts(docId: string, version: number, fileId: string): string[] {
+  return ['rendered', docId, `v${version}`, `${fileId}.pdf`];
+}

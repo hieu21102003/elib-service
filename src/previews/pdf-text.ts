@@ -1,3 +1,7 @@
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   PDFArray,
   PDFDocument,
@@ -6,6 +10,14 @@ import {
   type PDFObject,
   type PDFRef
 } from 'pdf-lib';
+
+const require = createRequire(import.meta.url);
+const PDFJS_ROOT = path.dirname(require.resolve('pdfjs-dist/package.json'));
+const WORKER_SRC = pathToFileURL(path.join(PDFJS_ROOT, 'legacy', 'build', 'pdf.worker.mjs')).href;
+const CMAP_URL = pathToFileURL(path.join(PDFJS_ROOT, 'cmaps') + path.sep).href;
+const STANDARD_FONT_URL = pathToFileURL(path.join(PDFJS_ROOT, 'standard_fonts') + path.sep).href;
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = WORKER_SRC;
 
 /**
  * Trích chữ thô từ vài trang đầu của PDF bằng API cấp thấp của pdf-lib
@@ -187,6 +199,51 @@ export async function extractPdfTextFromFirstPages(
     }
   }
   return chunks.join('');
+}
+
+/**
+ * Dự phòng trích chữ bằng `pdfjs-dist` cho các trang đầu khi font CID/ToUnicode
+ * (vd PDF xuất từ LibreOffice cho văn bản tiếng Việt) khiến bộ quét raw content
+ * stream của `pdf-lib` không đọc ra ký tự Unicode.
+ */
+export async function extractPdfTextWithPdfjs(
+  bytes: Uint8Array,
+  maxPages: number
+): Promise<string> {
+  const loadingTask = pdfjsLib.getDocument({
+    data: Uint8Array.from(bytes),
+    cMapUrl: CMAP_URL,
+    cMapPacked: true,
+    standardFontDataUrl: STANDARD_FONT_URL,
+    disableFontFace: true,
+    useSystemFonts: false,
+    useWorkerFetch: false,
+    verbosity: pdfjsLib.VerbosityLevel.ERRORS,
+  });
+
+  let doc: pdfjsLib.PDFDocumentProxy | null = null;
+  try {
+    doc = await loadingTask.promise;
+    const limit = Math.max(1, Math.min(maxPages, doc.numPages));
+    const parts: string[] = [];
+    for (let p = 1; p <= limit; p++) {
+      const page = await doc.getPage(p);
+      try {
+        const content = await page.getTextContent();
+        for (const item of content.items) {
+          if ('str' in item && typeof item.str === 'string') {
+            parts.push(item.str);
+          }
+        }
+      } finally {
+        page.cleanup();
+      }
+    }
+    return parts.join(' ');
+  } finally {
+    await doc?.destroy().catch(() => undefined);
+    await loadingTask.destroy().catch(() => undefined);
+  }
 }
 
 /** Chuẩn hóa để so khớp mã: bỏ dấu tiếng Việt, uppercase, bỏ mọi khoảng trắng. */

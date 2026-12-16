@@ -1,5 +1,7 @@
+import { stat } from 'node:fs/promises';
 import type pg from 'pg';
 import type { AppConfig } from '../config.js';
+import { DOCX_MIME, PDF_MIME } from '../files/docx-to-pdf.js';
 import type { QpdfRunner } from '../previews/qpdf.js';
 import type { LocalDiskStorage } from '../storage/local-disk.js';
 import { extractPdfToc } from './extractor.js';
@@ -15,13 +17,14 @@ import { TOC_ALGORITHM_VERSION } from './version.js';
  */
 
 export const TOC_MAX_ATTEMPTS = 2;
-const PDF_MIME = 'application/pdf';
 
 export interface TocJobRow {
   file_id: string;
   document_id: string;
   version: number;
   storage_path: string;
+  rendered_pdf_path?: string | null;
+  render_status?: string | null;
   mime_type: string;
   file_size: string | number;
   page_count: number | null;
@@ -112,7 +115,13 @@ export async function processTocFile(
   opts?: { qpdfRunner?: QpdfRunner; ocrPageRunner?: OcrPageRunner }
 ): Promise<TocStatus> {
   try {
-    if (row.mime_type !== PDF_MIME) {
+    const isPdf = row.mime_type === PDF_MIME;
+    const isRenderedDocx =
+      row.mime_type === DOCX_MIME &&
+      Boolean(row.rendered_pdf_path) &&
+      (row.render_status === 'ready' || row.render_status === undefined);
+
+    if (!isPdf && !isRenderedDocx) {
       await saveAutoTocResult(pool, row.file_id, {
         jobStatus: 'unsupported',
         lastError: 'Định dạng không phải PDF',
@@ -125,8 +134,14 @@ export async function processTocFile(
       return 'unsupported';
     }
 
+    const pdfStoragePath = isRenderedDocx ? row.rendered_pdf_path! : row.storage_path;
+    const absPath = storage.resolvePath(pdfStoragePath);
     const maxBytes = cfg.tocMaxFileMb * 1024 * 1024;
-    const fileSize = Number(row.file_size);
+    let fileSize = Number(row.file_size);
+    if (isRenderedDocx) {
+      const st = await stat(absPath).catch(() => null);
+      fileSize = st ? st.size : 0;
+    }
     if (Number.isFinite(fileSize) && fileSize > maxBytes) {
       await saveAutoTocResult(pool, row.file_id, {
         jobStatus: 'done',
@@ -143,7 +158,6 @@ export async function processTocFile(
 
     const deadline = Date.now() + cfg.tocFileTimeoutMs;
     const remainingMs = () => Math.max(1, deadline - Date.now());
-    const absPath = storage.resolvePath(row.storage_path);
 
     const payload = await withTimeout(
       extractPdfToc(absPath, {
@@ -286,12 +300,13 @@ export async function claimNextTocJob(pool: pg.Pool): Promise<TocJobRow | null> 
          FROM document_file_tocs t2
          JOIN document_files df2 ON df2.id = t2.file_id
          WHERE t2.job_status = 'pending'
+           AND (df2.render_status IS NULL OR df2.render_status = 'ready')
          ORDER BY df2.created_at ASC
          FOR UPDATE OF t2 SKIP LOCKED
          LIMIT 1
        )
-     RETURNING t.file_id, df.document_id, df.version, df.storage_path, df.mime_type,
-               df.file_size, df.page_count, t.attempts, d.standard_id`
+     RETURNING t.file_id, df.document_id, df.version, df.storage_path, df.rendered_pdf_path,
+               df.render_status, df.mime_type, df.file_size, df.page_count, t.attempts, d.standard_id`
   );
   return (res.rows[0] as TocJobRow | undefined) ?? null;
 }

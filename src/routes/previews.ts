@@ -7,7 +7,7 @@ import { canPreview, canViewFull } from '../previews/permissions.js';
 import { getCurrentUser } from './auth.js';
 import type { LocalDiskStorage } from '../storage/local-disk.js';
 
-const PDF_MIME = 'application/pdf';
+import { DOCX_MIME, PDF_MIME } from '../files/docx-to-pdf.js';
 
 interface DocFileRow {
   doc_id: string;
@@ -18,6 +18,8 @@ interface DocFileRow {
   file_id: string | null;
   version: number | null;
   storage_path: string | null;
+  rendered_pdf_path?: string | null;
+  render_status?: string | null;
   original_filename: string | null;
   mime_type: string | null;
   file_size: string | null;
@@ -28,17 +30,24 @@ interface DocFileRow {
   preview_status: string | null;
 }
 
+function isRenderableDocx(row: DocFileRow): boolean {
+  return (
+    row.mime_type === DOCX_MIME &&
+    (row.render_status != null || Boolean(row.rendered_pdf_path))
+  );
+}
+
 async function loadDocumentWithLatestFile(pool: pg.Pool, docId: string): Promise<DocFileRow | null> {
   const result = await pool.query(
     `SELECT d.id AS doc_id, d.status, d.visibility, d.standard_id, d.created_by,
-            f.id AS file_id, f.version, f.storage_path, f.original_filename,
-            f.mime_type, f.file_size, f.checksum_sha256, f.page_count,
+            f.id AS file_id, f.version, f.storage_path, f.rendered_pdf_path, f.render_status,
+            f.original_filename, f.mime_type, f.file_size, f.checksum_sha256, f.page_count,
             f.preview_path, f.preview_pages, f.preview_status
      FROM documents d
      LEFT JOIN LATERAL (
-       SELECT df.id, df.version, df.storage_path, df.original_filename, df.mime_type,
-              df.file_size, df.checksum_sha256, df.page_count,
-              df.preview_path, df.preview_pages, df.preview_status
+       SELECT df.id, df.version, df.storage_path, df.rendered_pdf_path, df.render_status,
+              df.original_filename, df.mime_type, df.file_size, df.checksum_sha256,
+              df.page_count, df.preview_path, df.preview_pages, df.preview_status
        FROM document_files df
        WHERE df.document_id = d.id
        ORDER BY (df.id = d.current_file_id) DESC, df.version DESC, df.created_at DESC
@@ -85,10 +94,11 @@ export function registerPreviewRoutes(
         throw forbidden('Bạn không có quyền xem tài liệu này');
       }
 
-      if (row.mime_type !== PDF_MIME || row.preview_status === 'unsupported') {
-        // Tài liệu PDF quá ngắn (preview sẽ bằng toàn bộ) là trường hợp riêng:
+      const supportsPreview = row.mime_type === PDF_MIME || isRenderableDocx(row);
+      if (!supportsPreview || row.preview_status === 'unsupported') {
+        // Tài liệu PDF (hoặc DOCX đã render PDF) quá ngắn (preview sẽ bằng toàn bộ) là trường hợp riêng:
         // job đánh 'unsupported' kèm page_count — phân biệt bằng page_count.
-        if (row.mime_type === PDF_MIME && row.page_count !== null && row.page_count <= 1) {
+        if (supportsPreview && row.page_count !== null && row.page_count <= 1) {
           throw new AppError(
             403,
             'PREVIEW_NOT_AVAILABLE',
@@ -114,7 +124,11 @@ export function registerPreviewRoutes(
         );
       }
 
-      if (row.preview_status !== 'ready' || !row.preview_path) {
+      if (
+        (isRenderableDocx(row) && row.render_status !== 'ready') ||
+        row.preview_status !== 'ready' ||
+        !row.preview_path
+      ) {
         throw new AppError(
           404,
           'PREVIEW_NOT_READY',
@@ -168,6 +182,50 @@ export function registerPreviewRoutes(
     if (!canViewFull(user, row)) {
       if (!user) throw notFound();
       throw forbidden('Chỉ người tạo tài liệu hoặc quản trị viên mới xem được toàn bộ tài liệu này');
+    }
+
+    if (isRenderableDocx(row)) {
+      if (row.render_status === 'pending' || row.render_status === 'processing') {
+        throw new AppError(
+          404,
+          'VIEW_NOT_READY',
+          'Tài liệu đang được chuyển đổi sang PDF để xem trực tuyến. Vui lòng thử lại sau ít phút.'
+        );
+      }
+      if (row.render_status === 'failed' || !row.rendered_pdf_path) {
+        throw new AppError(
+          422,
+          'RENDER_FAILED',
+          'Không thể chuyển đổi file DOCX sang PDF để xem trực tuyến. Bạn vẫn có thể tải bản gốc về máy.'
+        );
+      }
+
+      const renderedSize = await storage.statSize(row.rendered_pdf_path);
+      const stream = await storage.open(row.rendered_pdf_path);
+      request.log.info(
+        {
+          audit: 'document_view_full',
+          userId: user?.id ?? null,
+          ip: request.ip,
+          documentId: row.doc_id,
+          fileId: row.file_id
+        },
+        'document viewed in full'
+      );
+      const baseName = row.original_filename ?? 'document';
+      const viewName = /\.docx$/i.test(baseName)
+        ? baseName.replace(/\.docx$/i, '.pdf')
+        : /\.pdf$/i.test(baseName)
+          ? baseName
+          : `${baseName}.pdf`;
+      const encoded = encodeURIComponent(viewName);
+      reply
+        .header('Content-Type', PDF_MIME)
+        .header('Content-Disposition', `inline; filename*=UTF-8''${encoded}`)
+        .header('Content-Length', String(renderedSize))
+        .header('Cache-Control', 'private, no-store')
+        .header('X-Content-Type-Options', 'nosniff');
+      return reply.send(stream);
     }
 
     const stream = await storage.open(row.storage_path);

@@ -18,9 +18,10 @@ RUN npm run build
 FROM node:22-slim AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
-# wget cho HEALTHCHECK bên dưới; qpdf để giải mã/cắt trang preview; poppler-utils + tesseract-ocr (vie+eng) cho OCR fallback mục lục PDF scan.
+# wget cho HEALTHCHECK bên dưới; qpdf để giải mã/cắt trang preview; poppler-utils + tesseract-ocr (vie+eng) cho OCR fallback mục lục PDF scan; libreoffice-writer + font tiếng Việt để chuyển DOCX tiêu chuẩn sang PDF.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends wget qpdf poppler-utils tesseract-ocr tesseract-ocr-vie tesseract-ocr-eng \
+  && apt-get install -y --no-install-recommends wget qpdf poppler-utils tesseract-ocr tesseract-ocr-vie tesseract-ocr-eng libreoffice-writer fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-dejavu-core \
+  && fc-cache -f \
   && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
 # Cài dependency production + tsx để chạy được các script quản trị trong container:

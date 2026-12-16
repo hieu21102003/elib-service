@@ -136,6 +136,8 @@ class FakeTocPool {
       uploaded_by: f?.uploaded_by ?? null,
       uploaded_at: f?.uploaded_at ?? null,
       mime_type: f?.mime_type ?? null,
+      render_status: f?.render_status ?? null,
+      rendered_pdf_path: f?.rendered_pdf_path ?? null,
       page_count: f?.page_count ?? null,
       preview_pages: f?.preview_pages ?? null,
       toc_file_id: toc?.file_id ?? null,
@@ -168,6 +170,8 @@ class FakeTocPool {
       uploaded_at: f.uploaded_at ?? null,
       original_filename: f.original_filename,
       mime_type: f.mime_type,
+      render_status: f.render_status ?? null,
+      rendered_pdf_path: f.rendered_pdf_path ?? null,
       page_count: f.page_count ?? null,
       toc_file_id: toc?.file_id ?? null,
       job_status: toc?.job_status ?? null,
@@ -188,8 +192,9 @@ class FakeTocPool {
   }
 
   private filterAdminRows(s: string, params: unknown[]): Row[] {
-    let idx = 1; // $1 is mime_type
-    const mime = String(params[0]);
+    let idx = 2; // $1 is PDF_MIME, $2 is DOCX_MIME
+    const pdfMime = String(params[0]);
+    const docxMime = String(params[1]);
     let autoStatus: string | null = null;
     let flag: string | null = null;
     let jobStatus: string | null = null;
@@ -209,7 +214,9 @@ class FakeTocPool {
 
     return [...this.files.values()]
       .filter((f) => {
-        if (f.mime_type !== mime) return false;
+        const isSupported =
+          f.mime_type === pdfMime || (f.mime_type === docxMime && f.render_status != null);
+        if (!isSupported) return false;
         const doc = this.documents.get(String(f.document_id));
         if (!doc) return false;
         const toc = this.tocs.get(String(f.id));
@@ -340,14 +347,15 @@ class FakeTocPool {
       const [
         id, document_id, version, storage_path, original_filename, mime_type,
         file_size, checksum_sha256, preview_status, version_label, uploaded_by,
-        code_check_status,
+        code_check_status, render_status,
       ] = params;
       const now = new Date();
       const row: Row = {
         id, document_id, version, storage_path, original_filename, mime_type,
         file_size, checksum_sha256, page_count: null, preview_status,
         preview_path: null, preview_pages: null, version_label, uploaded_by,
-        uploaded_at: now, code_check_status, code_checked_at: null, created_at: now,
+        uploaded_at: now, code_check_status, code_checked_at: null,
+        rendered_pdf_path: null, render_status: render_status ?? null, created_at: now,
       };
       this.files.set(String(id), row);
       return { rows: [{ ...row }] };
@@ -555,7 +563,12 @@ class FakeTocPool {
 
     if (s.startsWith("UPDATE document_file_tocs t SET job_status = 'processing'")) {
       const candidates = [...this.tocs.values()]
-        .filter((t) => t.job_status === 'pending' && this.files.has(String(t.file_id)))
+        .filter((t) => {
+          if (t.job_status !== 'pending') return false;
+          const f = this.files.get(String(t.file_id));
+          if (!f) return false;
+          return f.render_status == null || f.render_status === 'ready';
+        })
         .sort((a, b) => {
           const fa = this.files.get(String(a.file_id))!;
           const fb = this.files.get(String(b.file_id))!;
@@ -575,6 +588,8 @@ class FakeTocPool {
             document_id: f.document_id,
             version: f.version,
             storage_path: f.storage_path,
+            rendered_pdf_path: f.rendered_pdf_path ?? null,
+            render_status: f.render_status ?? null,
             mime_type: f.mime_type,
             file_size: f.file_size,
             page_count: f.page_count,
@@ -630,7 +645,12 @@ class FakeTocPool {
 
       const matched = [...this.files.values()]
         .filter((f) => {
-          if (f.mime_type !== 'application/pdf') return false;
+          const isPdf = f.mime_type === 'application/pdf';
+          const isReadyDocx =
+            f.mime_type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' &&
+            f.render_status === 'ready' &&
+            Boolean(f.rendered_pdf_path);
+          if (!isPdf && !isReadyDocx) return false;
           const doc = this.documents.get(String(f.document_id));
           if (!doc) return false;
           if (standardsOnly && !doc.standard_id) return false;
@@ -652,6 +672,8 @@ class FakeTocPool {
             document_id: f.document_id,
             version: f.version,
             storage_path: f.storage_path,
+            rendered_pdf_path: f.rendered_pdf_path ?? null,
+            render_status: f.render_status ?? null,
             mime_type: f.mime_type,
             file_size: f.file_size,
             page_count: f.page_count,
