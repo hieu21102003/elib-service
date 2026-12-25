@@ -39,7 +39,8 @@ COPY src ./src
 RUN pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124 \
   && pip install ".[vietocr]" \
   && pip install --no-deps vietocr \
-  && chown -R appuser:appuser /app
+  && python -c "import pathlib, rapidocr; (pathlib.Path(rapidocr.__file__).parent / 'models').mkdir(parents=True, exist_ok=True)" \
+  && chown -R appuser:appuser /app "$(python -c 'import pathlib, rapidocr; print(pathlib.Path(rapidocr.__file__).parent)')"
 
 USER appuser
 EXPOSE 8100

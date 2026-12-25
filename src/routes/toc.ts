@@ -47,6 +47,8 @@ interface DocFileTocRow {
   mime_type: string | null;
   render_status?: string | null;
   rendered_pdf_path?: string | null;
+  ocr_status?: string | null;
+  searchable_pdf_path?: string | null;
   page_count: number | null;
   preview_pages: number | null;
   toc_file_id: string | null;
@@ -75,6 +77,8 @@ interface AdminFileTocRow {
   mime_type: string;
   render_status?: string | null;
   rendered_pdf_path?: string | null;
+  ocr_status?: string | null;
+  searchable_pdf_path?: string | null;
   page_count: number | null;
   toc_file_id: string | null;
   job_status: TocJobStatus | null;
@@ -181,7 +185,8 @@ async function loadAdminFileToc(pool: pg.Pool, fileId: string): Promise<AdminFil
     `SELECT df.id AS file_id, df.document_id, d.standard_id, d.current_file_id,
             d.title AS document_title, s.code_display AS standard_code_display,
             df.version, df.version_label, df.uploaded_by, df.uploaded_at,
-            df.original_filename, df.mime_type, df.render_status, df.rendered_pdf_path, df.page_count,
+            df.original_filename, df.mime_type, df.render_status, df.rendered_pdf_path,
+            df.ocr_status, df.searchable_pdf_path, df.page_count,
             t.file_id AS toc_file_id, t.job_status, t.attempts, t.locked_at, t.last_error,
             t.auto_status, t.auto_strategy, t.auto_flags, t.auto_payload,
             t.algorithm_version, t.extracted_at,
@@ -340,7 +345,7 @@ function sendPublicTocReply(
 export function registerTocRoutes(
   app: FastifyInstance,
   pool: pg.Pool,
-  _cfg: AppConfig
+  cfg: AppConfig
 ): void {
   app.get(
     '/api/documents/:id/toc',
@@ -732,6 +737,25 @@ export function registerTocRoutes(
       );
     }
 
+    let ocrQueued = false;
+    if (
+      row.mime_type === PDF_MIME &&
+      cfg.pdfOcrJobEnabled &&
+      Boolean(cfg.pdfOcrServiceUrl) &&
+      (!cfg.pdfOcrStandardsOnly || row.standard_id != null) &&
+      (row.ocr_status == null || row.ocr_status === 'failed')
+    ) {
+      await pool.query(
+        `UPDATE document_files
+         SET ocr_status = 'pending',
+             ocr_error = NULL,
+             ocr_locked_at = NULL
+         WHERE id = $1`,
+        [fileId]
+      );
+      ocrQueued = true;
+    }
+
     await pool.query(
       `INSERT INTO document_file_tocs (file_id, job_status, attempts, locked_at, last_error, updated_at)
        VALUES ($1, 'pending', 0, NULL, NULL, now())
@@ -752,6 +776,7 @@ export function registerTocRoutes(
         fileId,
         version: row.version,
         manualOverride: row.manual_override === true,
+        ocrQueued,
       },
       'toc reextract queued'
     );
@@ -762,6 +787,7 @@ export function registerTocRoutes(
       file_id: fileId,
       job_status: 'pending',
       manual_override: row.manual_override === true,
+      ocr_queued: ocrQueued,
     });
   });
 }
