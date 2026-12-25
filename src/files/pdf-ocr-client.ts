@@ -1,3 +1,5 @@
+import http from 'node:http';
+import https from 'node:https';
 import { DOCX_MIME, PDF_MIME } from './docx-to-pdf.js';
 
 /**
@@ -87,9 +89,92 @@ export function resolveEffectivePdfPath(row: PdfSourceFields): {
   return { pdfPath: row.storage_path, isDerivedPdf: false };
 }
 
+function postJsonLongTimeout(
+  endpoint: string,
+  payloadJson: string,
+  timeoutMs: number
+): Promise<{ status: number; bodyText: string }> {
+  return new Promise((resolve, reject) => {
+    let url: URL;
+    try {
+      url = new URL(endpoint);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      reject(new PdfOcrServiceUnavailableError(`URL dịch vụ OCR không hợp lệ: ${detail}`));
+      return;
+    }
+
+    const transport = url.protocol === 'https:' ? https : http;
+    const payloadBuf = Buffer.from(payloadJson, 'utf8');
+    let settled = false;
+    let timedOut = false;
+
+    const clientReq = transport.request(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': payloadBuf.length,
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer | string) => {
+          chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk);
+        });
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          resolve({
+            status: res.statusCode ?? 0,
+            bodyText: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+        res.on('error', (err) => {
+          if (settled || timedOut) return;
+          settled = true;
+          reject(
+            new PdfOcrServiceUnavailableError(
+              `Lỗi đọc phản hồi từ dịch vụ OCR: ${err.message}`
+            )
+          );
+        });
+      }
+    );
+
+    clientReq.on('socket', (socket) => {
+      // Giữ kết nối TCP sống cho các file PDF scan dài hơn 5 phút.
+      socket.setKeepAlive(true, 30_000);
+    });
+
+    clientReq.on('timeout', () => {
+      if (settled) return;
+      timedOut = true;
+      settled = true;
+      clientReq.destroy();
+      reject(new PdfOcrTimeoutError(`Hết thời gian chờ OCR sau ${timeoutMs}ms`));
+    });
+
+    clientReq.on('error', (err) => {
+      if (settled || timedOut) return;
+      settled = true;
+      reject(
+        new PdfOcrServiceUnavailableError(`Không kết nối được tới dịch vụ OCR: ${err.message}`)
+      );
+    });
+
+    clientReq.write(payloadBuf);
+    clientReq.end();
+  });
+}
+
 /**
  * Gọi sidecar `elib-ocr` qua HTTP nội bộ (cùng mount STORAGE_ROOT, chỉ truyền
  * đường dẫn tương đối thay vì stream toàn bộ bytes qua HTTP).
+ * Dùng node:http/https thay vì fetch() (Undici) để không bị giới hạn cứng
+ * headersTimeout = 5 phút khi OCR các file PDF dày > 100 trang.
  */
 export async function callPdfOcrService(
   baseUrl: string,
@@ -98,43 +183,21 @@ export async function callPdfOcrService(
 ): Promise<PdfOcrResponse> {
   const endpoint = `${baseUrl.replace(/\/+$/, '')}/ocr-pdf`;
   const effectiveTimeout =
-    Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : 600_000;
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : 1_800_000;
 
-  let response: Response;
-  try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        input_rel_path: req.inputRelPath,
-        output_rel_path: req.outputRelPath,
-        ...(req.dpi !== undefined ? { dpi: req.dpi } : {}),
-        ...(req.force !== undefined ? { force: req.force } : {}),
-        ...(req.cleanDotLeaders !== undefined ? { clean_dot_leaders: req.cleanDotLeaders } : {}),
-        ...(req.minExistingChars !== undefined ? { min_existing_chars: req.minExistingChars } : {}),
-      }),
-      signal: AbortSignal.timeout(effectiveTimeout),
-    });
-  } catch (err) {
-    if (
-      err instanceof Error &&
-      (err.name === 'TimeoutError' || err.name === 'AbortError')
-    ) {
-      throw new PdfOcrTimeoutError(`Hết thời gian chờ OCR sau ${effectiveTimeout}ms`);
-    }
-    const detail = err instanceof Error ? err.message : String(err);
-    throw new PdfOcrServiceUnavailableError(`Không kết nối được tới dịch vụ OCR: ${detail}`);
-  }
+  const payloadJson = JSON.stringify({
+    input_rel_path: req.inputRelPath,
+    output_rel_path: req.outputRelPath,
+    ...(req.dpi !== undefined ? { dpi: req.dpi } : {}),
+    ...(req.force !== undefined ? { force: req.force } : {}),
+    ...(req.cleanDotLeaders !== undefined ? { clean_dot_leaders: req.cleanDotLeaders } : {}),
+    ...(req.minExistingChars !== undefined ? { min_existing_chars: req.minExistingChars } : {}),
+  });
 
-  let bodyText = '';
-  try {
-    bodyText = await response.text();
-  } catch {
-    bodyText = '';
-  }
+  const { status, bodyText } = await postJsonLongTimeout(endpoint, payloadJson, effectiveTimeout);
 
-  if (!response.ok) {
-    let errMsg = `elib-ocr trả mã HTTP ${response.status}`;
+  if (status < 200 || status >= 300) {
+    let errMsg = `elib-ocr trả mã HTTP ${status}`;
     if (bodyText) {
       try {
         const parsed = JSON.parse(bodyText) as { error?: unknown };
@@ -145,7 +208,7 @@ export async function callPdfOcrService(
         errMsg = `${errMsg}: ${bodyText.slice(0, 200)}`;
       }
     }
-    if (response.status >= 502 && response.status <= 504) {
+    if (status >= 502 && status <= 504) {
       throw new PdfOcrServiceUnavailableError(errMsg);
     }
     throw new Error(errMsg);
