@@ -114,6 +114,22 @@ export interface AppConfig {
   docxRenderTimeoutMs: number;
   /** File DOCX gốc lớn hơn mức này (MB) sẽ không chuyển đổi sang PDF (DOCX_RENDER_MAX_FILE_MB, mặc định 50). */
   docxRenderMaxFileMb: number;
+  /** URL nội bộ của sidecar GPU OCR (`elib-ocr`), ví dụ http://elib-ocr:8100 (PDF_OCR_SERVICE_URL, mặc định null). */
+  pdfOcrServiceUrl: string | null;
+  /** Bật job nền OCR PDF scan thành Searchable PDF (PDF_OCR_JOB_ENABLED, mặc định false). */
+  pdfOcrJobEnabled: boolean;
+  /** Chu kỳ poll của job OCR PDF scan, ms (PDF_OCR_JOB_INTERVAL_MS, mặc định 5000). */
+  pdfOcrJobIntervalMs: number;
+  /** Job OCR PDF 'processing' quá số phút này được nhả lại thành 'pending' (PDF_OCR_LOCK_STALE_MINUTES, mặc định 30). */
+  pdfOcrLockStaleMinutes: number;
+  /** Timeout gọi sidecar OCR cho mỗi file PDF, ms (PDF_OCR_TIMEOUT_MS, mặc định 600000). */
+  pdfOcrTimeoutMs: number;
+  /** File PDF gốc lớn hơn mức này (MB) sẽ không gửi sang OCR (PDF_OCR_MAX_FILE_MB, mặc định 100). */
+  pdfOcrMaxFileMb: number;
+  /** DPI render khi OCR PDF scan thành Searchable PDF (PDF_OCR_DPI, clamp 150..300, mặc định 220). */
+  pdfOcrDpi: number;
+  /** Chỉ tự động OCR PDF gắn tiêu chuẩn khi upload mới (PDF_OCR_STANDARDS_ONLY, mặc định true). */
+  pdfOcrStandardsOnly: boolean;
   /** Số trang đầu được trích chữ để kiểm tra mã chuẩn (CODE_CHECK_PAGES, mặc định 3). */
   codeCheckPages: number;
   /** Chu kỳ poll của job kiểm tra mã chuẩn, ms (CODE_CHECK_JOB_INTERVAL_MS, mặc định 5000). */
@@ -209,6 +225,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     docxRenderLockStaleMinutes: intFromEnv('DOCX_RENDER_LOCK_STALE_MINUTES', 15),
     docxRenderTimeoutMs: intFromEnv('DOCX_RENDER_TIMEOUT_MS', 120000),
     docxRenderMaxFileMb: intFromEnv('DOCX_RENDER_MAX_FILE_MB', 50),
+    pdfOcrServiceUrl: env.PDF_OCR_SERVICE_URL?.trim() || null,
+    pdfOcrJobEnabled: boolFromEnv('PDF_OCR_JOB_ENABLED', false),
+    pdfOcrJobIntervalMs: intFromEnv('PDF_OCR_JOB_INTERVAL_MS', 5000),
+    pdfOcrLockStaleMinutes: intFromEnv('PDF_OCR_LOCK_STALE_MINUTES', 30),
+    pdfOcrTimeoutMs: intFromEnv('PDF_OCR_TIMEOUT_MS', 600000),
+    pdfOcrMaxFileMb: intFromEnv('PDF_OCR_MAX_FILE_MB', 100),
+    pdfOcrDpi: Math.max(150, Math.min(300, intFromEnv('PDF_OCR_DPI', 220))),
+    pdfOcrStandardsOnly: boolFromEnv('PDF_OCR_STANDARDS_ONLY', true),
     codeCheckPages: intFromEnv('CODE_CHECK_PAGES', 3),
     codeCheckJobIntervalMs: intFromEnv('CODE_CHECK_JOB_INTERVAL_MS', 5000),
     codeCheckLockStaleMinutes: intFromEnv('CODE_CHECK_LOCK_STALE_MINUTES', 15),

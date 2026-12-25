@@ -47,6 +47,7 @@ interface StandardFileRow {
   code_check_status: string | null;
   code_checked_at: Date | null;
   render_status?: string | null;
+  ocr_status?: string | null;
   created_at: Date;
   toc_job_status?: string | null;
   toc_auto_status?: string | null;
@@ -71,6 +72,7 @@ function mapFile(row: StandardFileRow) {
     code_check_status: row.code_check_status,
     code_checked_at: row.code_checked_at,
     render_status: row.render_status ?? null,
+    ocr_status: row.ocr_status ?? null,
     created_at: row.created_at,
     toc_job_status: row.toc_job_status ?? null,
     toc_status: row.toc_manual_override === true ? 'ok' : (row.toc_auto_status ?? null),
@@ -126,7 +128,7 @@ export function registerStandardFileRoutes(app: FastifyInstance, pool: pg.Pool):
       const filesRes = await pool.query(
         `SELECT df.id, df.document_id, df.version, df.version_label, df.uploaded_by, df.uploaded_at,
                 df.original_filename, df.mime_type, df.file_size, df.page_count, df.preview_pages,
-                df.preview_status, df.code_check_status, df.code_checked_at, df.render_status, df.created_at,
+                df.preview_status, df.code_check_status, df.code_checked_at, df.render_status, df.ocr_status, df.created_at,
                 t.job_status AS toc_job_status, t.auto_status AS toc_auto_status,
                 t.manual_override AS toc_manual_override, t.algorithm_version AS toc_algorithm_version
          FROM document_files df

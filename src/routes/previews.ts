@@ -20,6 +20,8 @@ interface DocFileRow {
   storage_path: string | null;
   rendered_pdf_path?: string | null;
   render_status?: string | null;
+  searchable_pdf_path?: string | null;
+  ocr_status?: string | null;
   original_filename: string | null;
   mime_type: string | null;
   file_size: string | null;
@@ -41,11 +43,13 @@ async function loadDocumentWithLatestFile(pool: pg.Pool, docId: string): Promise
   const result = await pool.query(
     `SELECT d.id AS doc_id, d.status, d.visibility, d.standard_id, d.created_by,
             f.id AS file_id, f.version, f.storage_path, f.rendered_pdf_path, f.render_status,
+            f.searchable_pdf_path, f.ocr_status,
             f.original_filename, f.mime_type, f.file_size, f.checksum_sha256, f.page_count,
             f.preview_path, f.preview_pages, f.preview_status
      FROM documents d
      LEFT JOIN LATERAL (
        SELECT df.id, df.version, df.storage_path, df.rendered_pdf_path, df.render_status,
+              df.searchable_pdf_path, df.ocr_status,
               df.original_filename, df.mime_type, df.file_size, df.checksum_sha256,
               df.page_count, df.preview_path, df.preview_pages, df.preview_status
        FROM document_files df
@@ -223,6 +227,29 @@ export function registerPreviewRoutes(
         .header('Content-Type', PDF_MIME)
         .header('Content-Disposition', `inline; filename*=UTF-8''${encoded}`)
         .header('Content-Length', String(renderedSize))
+        .header('Cache-Control', 'private, no-store')
+        .header('X-Content-Type-Options', 'nosniff');
+      return reply.send(stream);
+    }
+
+    if (row.mime_type === PDF_MIME && row.ocr_status === 'ready' && row.searchable_pdf_path) {
+      const searchableSize = await storage.statSize(row.searchable_pdf_path);
+      const stream = await storage.open(row.searchable_pdf_path);
+      request.log.info(
+        {
+          audit: 'document_view_full',
+          userId: user?.id ?? null,
+          ip: request.ip,
+          documentId: row.doc_id,
+          fileId: row.file_id
+        },
+        'document viewed in full'
+      );
+      const encoded = encodeURIComponent(row.original_filename ?? 'document');
+      reply
+        .header('Content-Type', PDF_MIME)
+        .header('Content-Disposition', `inline; filename*=UTF-8''${encoded}`)
+        .header('Content-Length', String(searchableSize))
         .header('Cache-Control', 'private, no-store')
         .header('X-Content-Type-Options', 'nosniff');
       return reply.send(stream);

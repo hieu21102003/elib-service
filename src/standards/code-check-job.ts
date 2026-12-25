@@ -2,6 +2,7 @@ import type pg from 'pg';
 import type { AppConfig } from '../config.js';
 import type { LocalDiskStorage } from '../storage/local-disk.js';
 import { DOCX_MIME, PDF_MIME } from '../files/docx-to-pdf.js';
+import { resolveEffectivePdfPath } from '../files/pdf-ocr-client.js';
 import { hasPdfEncryptMarker, isEncryptedPdfError } from '../previews/pdf-preview.js';
 import {
   extractPdfTextFromFirstPages,
@@ -30,6 +31,8 @@ export interface CodeCheckFileRow {
   storage_path: string;
   rendered_pdf_path?: string | null;
   render_status?: string | null;
+  searchable_pdf_path?: string | null;
+  ocr_status?: string | null;
   mime_type: string;
   file_size: string | number;
 }
@@ -119,7 +122,7 @@ export async function processCodeCheckFile(
       await finishCheck(pool, row.id, 'failed', 'Định dạng không phải PDF — không kiểm tra được mã');
       return 'failed';
     }
-    const pdfStoragePath = isRenderedDocx ? row.rendered_pdf_path! : row.storage_path;
+    const { pdfPath: pdfStoragePath, isDerivedPdf } = resolveEffectivePdfPath(row);
     const maxBytes = cfg.previewMaxFileMb * 1024 * 1024;
     if (!isRenderedDocx) {
       const fileSize = Number(row.file_size);
@@ -213,11 +216,12 @@ export async function claimNextCodeCheckJob(pool: pg.Pool): Promise<CodeCheckFil
        WHERE df.code_check_status = 'pending'
          AND d.standard_id IS NOT NULL
          AND (df.render_status IS NULL OR df.render_status = 'ready')
+         AND (df.ocr_status IS NULL OR df.ocr_status NOT IN ('pending', 'processing'))
        ORDER BY df.created_at ASC
        FOR UPDATE OF df SKIP LOCKED
        LIMIT 1
      )
-     RETURNING id, document_id, storage_path, rendered_pdf_path, render_status, mime_type, file_size`
+     RETURNING id, document_id, storage_path, rendered_pdf_path, render_status, searchable_pdf_path, ocr_status, mime_type, file_size`
   );
   return (res.rows[0] as CodeCheckFileRow | undefined) ?? null;
 }

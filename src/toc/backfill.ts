@@ -87,7 +87,7 @@ export async function runTocBackfill(
 
   const res = await pool.query(
     `SELECT df.id AS file_id, df.document_id, df.version, df.storage_path, df.rendered_pdf_path,
-            df.render_status, df.mime_type, df.file_size, df.page_count,
+            df.render_status, df.searchable_pdf_path, df.ocr_status, df.mime_type, df.file_size, df.page_count,
             COALESCE(t.attempts, 0) AS attempts, d.standard_id,
             COALESCE(t.manual_override, false) AS manual_override
      FROM document_files df

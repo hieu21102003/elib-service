@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdf-ocr"
+version = "0.3.0"
+description = "Convert scanned image-only PDFs into searchable PDFs using RapidOCR (PP-OCRv5 det) + VietOCR (Vietnamese rec) + dot-leader removal + invisible Unicode text overlay"
+readme = "README.md"
+requires-python = ">=3.11"
+# Permissive open-source dependencies only (no PyMuPDF / AGPL):
+# - rapidocr: Apache-2.0
+# - onnxruntime: MIT
+# - pypdfium2: Apache-2.0 / BSD-3-Clause
+# - pypdf: BSD-3-Clause
+# - reportlab: BSD-3-Clause
+# - Pillow: MIT-CMU
+# - numpy: BSD-3-Clause
+# - vietocr (installed with --no-deps on Python 3.12+): MIT
+# - torch / torchvision: BSD-3-Clause
+dependencies = [
+    "rapidocr>=3.0.0",
+    "onnxruntime>=1.18.0",
+    "pypdfium2>=4.30.0",
+    "pypdf>=5.0.0",
+    "reportlab>=4.2.0",
+    "Pillow>=10.0.0",
+    "numpy>=1.26.0",
+]
+
+[project.optional-dependencies]
+vietocr = [
+    "einops>=0.7.0",
+    "gdown>=5.0.0",
+]
+gpu = [
+    "onnxruntime-gpu>=1.18.0",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+pdf-ocr = "pdf_ocr.cli:main"
+pdf-ocr-server = "pdf_ocr.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"
