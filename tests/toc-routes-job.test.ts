@@ -172,6 +172,8 @@ class FakeTocPool {
       mime_type: f.mime_type,
       render_status: f.render_status ?? null,
       rendered_pdf_path: f.rendered_pdf_path ?? null,
+      ocr_status: f.ocr_status ?? null,
+      searchable_pdf_path: f.searchable_pdf_path ?? null,
       page_count: f.page_count ?? null,
       toc_file_id: toc?.file_id ?? null,
       job_status: toc?.job_status ?? null,
@@ -393,6 +395,16 @@ class FakeTocPool {
     if (s.includes('UPDATE document_files SET page_count = $2 WHERE id = $1 AND page_count IS NULL')) {
       const f = this.files.get(String(params[0]));
       if (f && f.page_count === null) f.page_count = params[1];
+      return { rows: [] };
+    }
+
+    if (s.startsWith("UPDATE document_files SET ocr_status = 'pending'")) {
+      const f = this.files.get(String(params[0]));
+      if (f) {
+        f.ocr_status = 'pending';
+        f.ocr_error = null;
+        f.ocr_locked_at = null;
+      }
       return { rows: [] };
     }
 
@@ -1513,5 +1525,82 @@ describe('Phase C — Routes đọc/quản trị TOC, phân quyền Phase A, Wor
       ['4. Kiểm tra độ bền', 13],
       ['5. Phụ lục A', 15],
     ]);
+  });
+
+  it('7. POST /api/admin/files/:fileId/toc/reextract tự xếp hàng OCR cho PDF tiêu chuẩn khi ocr_status là null hoặc failed', async () => {
+    const ocrApp = await createApp({
+      pool: pool.asPool(),
+      storage,
+      config: {
+        ...cfg,
+        pdfOcrJobEnabled: true,
+        pdfOcrServiceUrl: 'http://elib-ocr:8100',
+        pdfOcrStandardsOnly: true,
+      },
+      previewJob: false,
+      codeCheckJob: false,
+      tocJob: false,
+    });
+    try {
+      const stdNull = await seedDocWithToc({
+        toc: { auto_status: 'partial', auto_payload: makeSampleAutoPayload('partial') },
+      });
+      pool.files.get(stdNull.fileId)!.ocr_status = null;
+
+      const stdFailed = await seedDocWithToc({
+        toc: { auto_status: 'needs_ocr', auto_payload: makeSampleAutoPayload('needs_ocr') },
+      });
+      pool.files.get(stdFailed.fileId)!.ocr_status = 'failed';
+      pool.files.get(stdFailed.fileId)!.ocr_error = 'Permission denied';
+
+      const stdReady = await seedDocWithToc({
+        toc: { auto_status: 'partial', auto_payload: makeSampleAutoPayload('partial') },
+      });
+      pool.files.get(stdReady.fileId)!.ocr_status = 'ready';
+
+      const stdSkipped = await seedDocWithToc({
+        toc: { auto_status: 'ok', auto_payload: makeSampleAutoPayload('ok') },
+      });
+      pool.files.get(stdSkipped.fileId)!.ocr_status = 'skipped';
+
+      const resNull = await ocrApp.inject({
+        method: 'POST',
+        url: `/api/admin/files/${stdNull.fileId}/toc/reextract`,
+        headers: { cookie: cookies.admin },
+      });
+      expect(resNull.statusCode).toBe(200);
+      expect(resNull.json().ocr_queued).toBe(true);
+      expect(pool.files.get(stdNull.fileId)!.ocr_status).toBe('pending');
+
+      const resFailed = await ocrApp.inject({
+        method: 'POST',
+        url: `/api/admin/files/${stdFailed.fileId}/toc/reextract`,
+        headers: { cookie: cookies.admin },
+      });
+      expect(resFailed.statusCode).toBe(200);
+      expect(resFailed.json().ocr_queued).toBe(true);
+      expect(pool.files.get(stdFailed.fileId)!.ocr_status).toBe('pending');
+      expect(pool.files.get(stdFailed.fileId)!.ocr_error).toBeNull();
+
+      const resReady = await ocrApp.inject({
+        method: 'POST',
+        url: `/api/admin/files/${stdReady.fileId}/toc/reextract`,
+        headers: { cookie: cookies.admin },
+      });
+      expect(resReady.statusCode).toBe(200);
+      expect(resReady.json().ocr_queued).toBe(false);
+      expect(pool.files.get(stdReady.fileId)!.ocr_status).toBe('ready');
+
+      const resSkipped = await ocrApp.inject({
+        method: 'POST',
+        url: `/api/admin/files/${stdSkipped.fileId}/toc/reextract`,
+        headers: { cookie: cookies.admin },
+      });
+      expect(resSkipped.statusCode).toBe(200);
+      expect(resSkipped.json().ocr_queued).toBe(false);
+      expect(pool.files.get(stdSkipped.fileId)!.ocr_status).toBe('skipped');
+    } finally {
+      await ocrApp.close();
+    }
   });
 });

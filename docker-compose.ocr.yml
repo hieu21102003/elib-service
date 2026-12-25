@@ -4,7 +4,9 @@
 # QUAN TRỌNG (tránh trỏ nhầm sang named volume `pgdata` trống!):
 # Docker Compose sẽ BỎ QUA `docker-compose.override.yml` khi bạn truyền `-f`.
 # Hãy luôn kèm `-f docker-compose.override.yml`:
+#   docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.ocr.yml pull elib
 #   docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.ocr.yml up -d --build
+# (Lệnh `--build` chỉ build `elib-ocr`; `elib` dùng image GHCR để tránh lỗi npm ci trên server.)
 # Hoặc thêm 1 dòng vào `.env` để từ đó chỉ cần gõ `docker compose up -d --build`:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.override.yml:docker-compose.ocr.yml
 #
@@ -41,7 +43,6 @@ services:
       - default
 
   elib:
-    build: .
     depends_on:
       postgres:
         condition: service_healthy
@@ -52,6 +53,8 @@ services:
       PDF_OCR_JOB_ENABLED: ${PDF_OCR_JOB_ENABLED:-true}
       PDF_OCR_DPI: ${PDF_OCR_DPI:-220}
       PDF_OCR_STANDARDS_ONLY: ${PDF_OCR_STANDARDS_ONLY:-true}
+      PDF_OCR_TIMEOUT_MS: ${PDF_OCR_TIMEOUT_MS:-1800000}
+      PDF_OCR_LOCK_STALE_MINUTES: ${PDF_OCR_LOCK_STALE_MINUTES:-45}
 
 volumes:
   elib_ocr_models:

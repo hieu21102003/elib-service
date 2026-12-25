@@ -71,6 +71,9 @@ def test_http_server_health_and_ocr_pdf_endpoint(tmp_path: Path) -> None:
     src.write_bytes(b"%PDF-1.4 fake")
 
     def fake_runner(in_abs: Path, out_abs: Path, **_kwargs: object) -> SearchablePdfStats:
+        cb = _kwargs.get("progress_callback")
+        assert callable(cb)
+        cb(1, 2, 10, 0.05)
         out_abs.parent.mkdir(parents=True, exist_ok=True)
         out_abs.write_bytes(b"%PDF-1.4 searchable")
         return SearchablePdfStats(

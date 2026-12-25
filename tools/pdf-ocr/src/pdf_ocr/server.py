@@ -121,6 +121,27 @@ class OcrServerState:
         with self._lock:
             self.busy = True
             try:
+                logger.info(
+                    "OCR start: input=%s output=%s dpi=%d force=%s",
+                    input_rel,
+                    output_rel,
+                    dpi,
+                    force,
+                )
+
+                def on_progress(
+                    page_num: int, total_pages: int, line_count: int, elapsed_s: float
+                ) -> None:
+                    if page_num == 1 or page_num == total_pages or page_num % 5 == 0:
+                        logger.info(
+                            "OCR progress: %s page %d/%d (%d lines, %.2fs)",
+                            input_rel,
+                            page_num,
+                            total_pages,
+                            line_count,
+                            elapsed_s,
+                        )
+
                 backend = self.get_backend()
                 stats = self._ocr_runner(
                     in_abs,
@@ -136,6 +157,17 @@ class OcrServerState:
                     clean_dot_leaders=clean_dot_leaders,
                     skip_output_if_no_ocr=True,
                     backend=backend,
+                    progress_callback=on_progress,
+                )
+                logger.info(
+                    "OCR done: input=%s written=%s ocr_pages=%d/%d lines=%d elapsed=%.1fs vram=%sMB",
+                    input_rel,
+                    stats.written,
+                    stats.ocr_pages,
+                    stats.total_pages,
+                    stats.total_lines,
+                    stats.elapsed_s,
+                    stats.peak_vram_mb,
                 )
                 return 200, stats.to_dict()
             except Exception as exc:
