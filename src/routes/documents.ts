@@ -21,6 +21,7 @@ import { visibleDocumentsWhere } from '../documents/visibility.js';
 import { getCurrentUser } from './auth.js';
 import type { LocalDiskStorage } from '../storage/local-disk.js';
 import { HashAndCountTransform } from '../files/checksum.js';
+import { PDF_MIME } from '../files/docx-to-pdf.js';
 import { sanitizeFilename } from '../files/filename.js';
 import { assertSizeWithinLimit, detectFileTypeFromPath } from '../files/validation.js';
 import { slugify } from '../slug.js';
@@ -89,6 +90,7 @@ interface DocumentListRow {
   code_check_status: string | null;
   code_checked_at: Date | null;
   render_status?: string | null;
+  ocr_status?: string | null;
   file_created_at: Date | null;
   toc_job_status?: string | null;
   toc_auto_status?: string | null;
@@ -140,6 +142,7 @@ function mapDocumentListRow(row: DocumentListRow, user: CurrentUser | null) {
           code_check_status: row.code_check_status,
           code_checked_at: row.code_checked_at,
           render_status: row.render_status ?? null,
+          ocr_status: row.ocr_status ?? null,
           created_at: row.file_created_at,
           toc_job_status: row.toc_job_status ?? null,
           toc_status:
@@ -358,11 +361,16 @@ export function registerDocumentRoutes(
       try {
         const result = await withTransaction(pool, async (client) => {
           const insertFile = async () => {
+            const shouldQueuePdfOcr =
+              detected.mimeType === PDF_MIME &&
+              cfg.pdfOcrJobEnabled &&
+              Boolean(cfg.pdfOcrServiceUrl) &&
+              (isStandardUpload || !cfg.pdfOcrStandardsOnly);
             const fileRes = await client.query(
               `INSERT INTO document_files
-                 (id, document_id, version, storage_path, original_filename, mime_type, file_size, checksum_sha256, page_count, preview_status, version_label, uploaded_by, code_check_status, render_status)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULL,$9,$10,$11,$12,$13)
-               RETURNING id, document_id, version, storage_path, original_filename, mime_type, file_size, checksum_sha256, page_count, preview_status, version_label, uploaded_by, uploaded_at, code_check_status, render_status, created_at`,
+                 (id, document_id, version, storage_path, original_filename, mime_type, file_size, checksum_sha256, page_count, preview_status, version_label, uploaded_by, code_check_status, render_status, ocr_status)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULL,$9,$10,$11,$12,$13,$14)
+               RETURNING id, document_id, version, storage_path, original_filename, mime_type, file_size, checksum_sha256, page_count, preview_status, version_label, uploaded_by, uploaded_at, code_check_status, render_status, ocr_status, created_at`,
               [
                 fileId,
                 docId,
@@ -379,7 +387,9 @@ export function registerDocumentRoutes(
                 // Chỉ file tiêu chuẩn mới vào hàng đợi kiểm tra mã.
                 isStandardUpload ? 'pending' : null,
                 // Chỉ DOCX tiêu chuẩn mới vào hàng đợi chuyển đổi sang PDF full-text.
-                isStandardDocx ? 'pending' : null
+                isStandardDocx ? 'pending' : null,
+                // Chỉ xếp hàng OCR khi đã bật sidecar elib-ocr.
+                shouldQueuePdfOcr ? 'pending' : null
               ]
             );
             // Xếp hàng mục lục cho PDF (và DOCX tiêu chuẩn sau khi render sang PDF).
@@ -482,6 +492,7 @@ export function registerDocumentRoutes(
           uploaded_at: createdFile.uploaded_at,
           code_check_status: createdFile.code_check_status,
           render_status: createdFile.render_status ?? null,
+          ocr_status: createdFile.ocr_status ?? null,
           created_at: createdFile.created_at
           // storage_path tương đối chỉ trả khi cần debug nội bộ? Không trả đường dẫn tuyệt đối.
         },
@@ -539,7 +550,7 @@ export function registerDocumentRoutes(
            f.id AS file_id, f.document_id AS file_document_id, f.version AS file_version,
            f.original_filename, f.mime_type, f.file_size, f.page_count,
            f.preview_pages, f.preview_status, f.version_label, f.uploaded_by,
-           f.uploaded_at, f.code_check_status, f.code_checked_at, f.render_status,
+           f.uploaded_at, f.code_check_status, f.code_checked_at, f.render_status, f.ocr_status,
            f.created_at AS file_created_at,
            toc.job_status AS toc_job_status, toc.auto_status AS toc_auto_status,
            toc.manual_override AS toc_manual_override, toc.algorithm_version AS toc_algorithm_version,
@@ -554,7 +565,7 @@ export function registerDocumentRoutes(
            SELECT df.id, df.document_id, df.version, df.original_filename,
                   df.mime_type, df.file_size, df.page_count, df.preview_pages,
                   df.preview_status, df.version_label, df.uploaded_by,
-                  df.uploaded_at, df.code_check_status, df.code_checked_at, df.render_status,
+                  df.uploaded_at, df.code_check_status, df.code_checked_at, df.render_status, df.ocr_status,
                   df.created_at
            FROM document_files df
            WHERE df.document_id = d.id

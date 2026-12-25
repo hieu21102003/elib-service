@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises';
 import type pg from 'pg';
 import type { AppConfig } from '../config.js';
 import { DOCX_MIME, PDF_MIME } from '../files/docx-to-pdf.js';
+import { resolveEffectivePdfPath } from '../files/pdf-ocr-client.js';
 import type { QpdfRunner } from '../previews/qpdf.js';
 import type { LocalDiskStorage } from '../storage/local-disk.js';
 import { extractPdfToc } from './extractor.js';
@@ -25,6 +26,8 @@ export interface TocJobRow {
   storage_path: string;
   rendered_pdf_path?: string | null;
   render_status?: string | null;
+  searchable_pdf_path?: string | null;
+  ocr_status?: string | null;
   mime_type: string;
   file_size: string | number;
   page_count: number | null;
@@ -134,11 +137,11 @@ export async function processTocFile(
       return 'unsupported';
     }
 
-    const pdfStoragePath = isRenderedDocx ? row.rendered_pdf_path! : row.storage_path;
+    const { pdfPath: pdfStoragePath, isDerivedPdf } = resolveEffectivePdfPath(row);
     const absPath = storage.resolvePath(pdfStoragePath);
     const maxBytes = cfg.tocMaxFileMb * 1024 * 1024;
     let fileSize = Number(row.file_size);
-    if (isRenderedDocx) {
+    if (isDerivedPdf) {
       const st = await stat(absPath).catch(() => null);
       fileSize = st ? st.size : 0;
     }
@@ -301,12 +304,13 @@ export async function claimNextTocJob(pool: pg.Pool): Promise<TocJobRow | null> 
          JOIN document_files df2 ON df2.id = t2.file_id
          WHERE t2.job_status = 'pending'
            AND (df2.render_status IS NULL OR df2.render_status = 'ready')
+           AND (df2.ocr_status IS NULL OR df2.ocr_status NOT IN ('pending', 'processing'))
          ORDER BY df2.created_at ASC
          FOR UPDATE OF t2 SKIP LOCKED
          LIMIT 1
        )
      RETURNING t.file_id, df.document_id, df.version, df.storage_path, df.rendered_pdf_path,
-               df.render_status, df.mime_type, df.file_size, df.page_count, t.attempts, d.standard_id`
+               df.render_status, df.searchable_pdf_path, df.ocr_status, df.mime_type, df.file_size, df.page_count, t.attempts, d.standard_id`
   );
   return (res.rows[0] as TocJobRow | undefined) ?? null;
 }

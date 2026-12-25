@@ -48,3 +48,8 @@ export function previewRelativePathParts(docId: string, version: number): string
 export function renderedPdfRelativePathParts(docId: string, version: number, fileId: string): string[] {
   return ['rendered', docId, `v${version}`, `${fileId}.pdf`];
 }
+
+/** Dựng đường dẫn tương đối chuẩn cho bản Searchable PDF sinh ra sau OCR từ PDF scan. */
+export function searchablePdfRelativePathParts(docId: string, version: number, fileId: string): string[] {
+  return ['searchable', docId, `v${version}`, `${fileId}.pdf`];
+}

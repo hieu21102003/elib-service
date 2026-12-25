@@ -27,6 +27,7 @@ import { startPreviewJob } from './previews/job.js';
 import { startCodeCheckJob } from './standards/code-check-job.js';
 import { startTocJob } from './toc/job.js';
 import { startDocxRenderJob } from './files/docx-render-job.js';
+import { startPdfOcrJob } from './files/pdf-ocr-job.js';
 import { SESSION_COOKIE as SESSION_COOKIE_NAME } from './auth/session.js';
 
 export interface CreateAppOptions {
@@ -56,6 +57,11 @@ export interface CreateAppOptions {
    * qua createApp; server.ts bật khi DOCX_RENDER_JOB_ENABLED=true.
    */
   docxRenderJob?: boolean;
+  /**
+   * Bật job nền OCR PDF scan thành Searchable PDF qua sidecar GPU `elib-ocr`.
+   * Mặc định TẮT khi tạo app; server.ts bật khi PDF_OCR_JOB_ENABLED=true và có PDF_OCR_SERVICE_URL.
+   */
+  pdfOcrJob?: boolean;
   /**
    * Luồng ghi log tùy chọn (test chụp audit log qua đây). Mặc định ghi
    * ra stdout như pino mặc định.
@@ -232,6 +238,13 @@ export async function createApp(opts: CreateAppOptions = {}) {
 
   if (opts.docxRenderJob) {
     const job = startDocxRenderJob(pool, storage, cfg, (message) => app.log.info(message));
+    app.addHook('onClose', async () => {
+      job.stop();
+    });
+  }
+
+  if (opts.pdfOcrJob && cfg.pdfOcrServiceUrl) {
+    const job = startPdfOcrJob(pool, storage, cfg, (message) => app.log.info(message));
     app.addHook('onClose', async () => {
       job.stop();
     });

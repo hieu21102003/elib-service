@@ -1,0 +1,51 @@
+# Overlay Docker Compose bật sidecar GPU `elib-ocr` (RTX 3050 4GB+) cho elib-service.
+# Yêu cầu: máy chủ đã cài NVIDIA Driver + nvidia-container-toolkit.
+#
+# Cách chạy:
+#   docker compose -f docker-compose.yml -f docker-compose.ocr.yml up -d --build
+#
+# Nếu dùng bind-mount (/srv/elib/storage), truyền thêm -f docker-compose.override.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.ocr.yml up -d --build
+
+services:
+  elib-ocr:
+    build:
+      context: ./tools/pdf-ocr
+    container_name: elib-ocr
+    restart: unless-stopped
+    environment:
+      STORAGE_ROOT: /data/storage
+      PDF_OCR_HOST: "0.0.0.0"
+      PDF_OCR_PORT: "8100"
+      PDF_OCR_DEVICE: ${PDF_OCR_DEVICE:-auto}
+      PDF_OCR_RECOGNIZER: ${PDF_OCR_RECOGNIZER:-vietocr}
+      PDF_OCR_VIETOCR_MODEL: ${PDF_OCR_VIETOCR_MODEL:-vgg_transformer}
+      PDF_OCR_DET_MODEL: ${PDF_OCR_DET_MODEL:-mobile}
+      PDF_OCR_MODEL_DIR: /models
+    volumes:
+      - elib_storage:/data/storage
+      - elib_ocr_models:/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      - default
+
+  elib:
+    depends_on:
+      postgres:
+        condition: service_healthy
+      elib-ocr:
+        condition: service_healthy
+    environment:
+      PDF_OCR_SERVICE_URL: http://elib-ocr:8100
+      PDF_OCR_JOB_ENABLED: ${PDF_OCR_JOB_ENABLED:-true}
+      PDF_OCR_DPI: ${PDF_OCR_DPI:-220}
+      PDF_OCR_STANDARDS_ONLY: ${PDF_OCR_STANDARDS_ONLY:-true}
+
+volumes:
+  elib_ocr_models:

@@ -6,7 +6,12 @@ import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
 import { AppError } from '../errors.js';
 import type { StorageService } from './types.js';
-import { originalRelativePathParts, previewRelativePathParts, renderedPdfRelativePathParts } from './types.js';
+import {
+  originalRelativePathParts,
+  previewRelativePathParts,
+  renderedPdfRelativePathParts,
+  searchablePdfRelativePathParts
+} from './types.js';
 
 export class LocalDiskStorage implements StorageService {
   readonly root: string;
@@ -31,6 +36,11 @@ export class LocalDiskStorage implements StorageService {
   /** Đường dẫn tương đối chuẩn cho bản PDF chuyển đổi từ file gốc (vd .docx). */
   buildRenderedPdfPath(docId: string, version: number, fileId: string): string {
     return path.join(...renderedPdfRelativePathParts(docId, version, fileId));
+  }
+
+  /** Đường dẫn tương đối chuẩn cho bản Searchable PDF sau OCR. */
+  buildSearchablePdfPath(docId: string, version: number, fileId: string): string {
+    return path.join(...searchablePdfRelativePathParts(docId, version, fileId));
   }
 
   /**

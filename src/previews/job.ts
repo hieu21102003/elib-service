@@ -2,6 +2,7 @@ import type pg from 'pg';
 import type { AppConfig } from '../config.js';
 import type { LocalDiskStorage } from '../storage/local-disk.js';
 import { DOCX_MIME, PDF_MIME } from '../files/docx-to-pdf.js';
+import { resolveEffectivePdfPath } from '../files/pdf-ocr-client.js';
 import { computePreviewPages } from './page-count.js';
 import {
   buildPreviewPdf,
@@ -32,6 +33,8 @@ export interface PreviewFileRow {
   storage_path: string;
   rendered_pdf_path?: string | null;
   render_status?: string | null;
+  searchable_pdf_path?: string | null;
+  ocr_status?: string | null;
   mime_type: string;
   file_size: string | number;
   page_count: number | null;
@@ -104,9 +107,9 @@ export async function processPreviewFile(
       return 'unsupported';
     }
 
-    const pdfPath = isRenderedDocx ? row.rendered_pdf_path! : row.storage_path;
+    const { pdfPath, isDerivedPdf } = resolveEffectivePdfPath(row);
     const maxBytes = cfg.previewMaxFileMb * 1024 * 1024;
-    if (!isRenderedDocx) {
+    if (!isDerivedPdf) {
       const fileSize = Number(row.file_size);
       if (Number.isFinite(fileSize) && fileSize > maxBytes) {
         throw new Error(
@@ -230,11 +233,12 @@ export async function claimNextPreviewJob(pool: pg.Pool): Promise<PreviewFileRow
        SELECT id FROM document_files
        WHERE preview_status = 'pending'
          AND (render_status IS NULL OR render_status = 'ready')
+         AND (ocr_status IS NULL OR ocr_status NOT IN ('pending', 'processing'))
        ORDER BY created_at ASC
        FOR UPDATE SKIP LOCKED
        LIMIT 1
      )
-     RETURNING id, document_id, version, storage_path, rendered_pdf_path, render_status, mime_type, file_size, page_count, preview_status`
+     RETURNING id, document_id, version, storage_path, rendered_pdf_path, render_status, searchable_pdf_path, ocr_status, mime_type, file_size, page_count, preview_status`
   );
   return (res.rows[0] as PreviewFileRow | undefined) ?? null;
 }

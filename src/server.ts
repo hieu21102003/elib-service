@@ -7,7 +7,8 @@ const app = await createApp({
   previewJob: cfg.previewJobEnabled,
   codeCheckJob: cfg.codeCheckJobEnabled,
   tocJob: cfg.tocJobEnabled,
-  docxRenderJob: cfg.docxRenderJobEnabled
+  docxRenderJob: cfg.docxRenderJobEnabled,
+  pdfOcrJob: cfg.pdfOcrJobEnabled && Boolean(cfg.pdfOcrServiceUrl)
 });
 
 try {
