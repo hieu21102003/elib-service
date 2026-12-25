@@ -1,3 +1,4 @@
+import http from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +8,8 @@ import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { DOCX_MIME, PDF_MIME } from '../src/files/docx-to-pdf.js';
 import {
+  callPdfOcrService,
+  PdfOcrTimeoutError,
   resolveEffectivePdfPath,
   type PdfOcrRunner,
 } from '../src/files/pdf-ocr-client.js';
@@ -298,6 +301,107 @@ describe('GET /api/documents/:id/view searchable PDF preference', () => {
       expect(pendingRes.body).toBe('%PDF-ORIG%');
     } finally {
       await app.close();
+    }
+  });
+});
+
+describe('callPdfOcrService', () => {
+  it('posts expected JSON payload, parses 200 response, maps non-2xx errors, and enforces timeoutMs', async () => {
+    let lastBody: Record<string, unknown> | null = null;
+    let mode: 'ok' | 'slow' | 'error' = 'ok';
+    let slowTimer: NodeJS.Timeout | null = null;
+
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        if (chunks.length > 0) {
+          lastBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        }
+        if (mode === 'slow') {
+          slowTimer = setTimeout(() => {
+            if (!res.writableEnded) {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ written: true, total_pages: 1, ocr_pages: 1, skipped_pages: 0, total_lines: 1, elapsed_s: 0.2 }));
+            }
+          }, 250);
+          return;
+        }
+        if (mode === 'error') {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'boom' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            written: true,
+            total_pages: 154,
+            ocr_pages: 154,
+            skipped_pages: 0,
+            total_lines: 4200,
+            elapsed_s: 360.5,
+            peak_vram_mb: 320.2,
+          })
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Failed to bind ephemeral port');
+    }
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    try {
+      const ok = await callPdfOcrService(
+        baseUrl,
+        {
+          inputRelPath: 'originals/d1/v1/f1.pdf',
+          outputRelPath: 'searchable/d1/v1/f1.pdf',
+          dpi: 220,
+          cleanDotLeaders: true,
+        },
+        5000
+      );
+      expect(lastBody).toEqual({
+        input_rel_path: 'originals/d1/v1/f1.pdf',
+        output_rel_path: 'searchable/d1/v1/f1.pdf',
+        dpi: 220,
+        clean_dot_leaders: true,
+      });
+      expect(ok.written).toBe(true);
+      expect(ok.ocr_pages).toBe(154);
+      expect(ok.peak_vram_mb).toBe(320.2);
+
+      mode = 'slow';
+      await expect(
+        callPdfOcrService(
+          baseUrl,
+          {
+            inputRelPath: 'originals/d1/v1/f1.pdf',
+            outputRelPath: 'searchable/d1/v1/f1.pdf',
+          },
+          50
+        )
+      ).rejects.toBeInstanceOf(PdfOcrTimeoutError);
+
+      mode = 'error';
+      await expect(
+        callPdfOcrService(
+          baseUrl,
+          {
+            inputRelPath: 'originals/d1/v1/f1.pdf',
+            outputRelPath: 'searchable/d1/v1/f1.pdf',
+          },
+          5000
+        )
+      ).rejects.toThrow('boom');
+    } finally {
+      if (slowTimer) clearTimeout(slowTimer);
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

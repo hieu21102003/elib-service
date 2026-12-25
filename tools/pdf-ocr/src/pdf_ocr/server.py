@@ -185,8 +185,15 @@ def make_handler(state: OcrServerState) -> type[BaseHTTPRequestHandler]:
             self.send_response(status_code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.end_headers()
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError):
+                logger.warning(
+                    "Client disconnected before receiving %d response for %s",
+                    status_code,
+                    self.path,
+                )
 
         def log_message(self, format: str, *args: Any) -> None:
             logger.info("%s - %s", self.address_string(), format % args)
