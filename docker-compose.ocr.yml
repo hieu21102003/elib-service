@@ -1,11 +1,16 @@
 # Overlay Docker Compose bật sidecar GPU `elib-ocr` (RTX 3050 4GB+) cho elib-service.
 # Yêu cầu: máy chủ đã cài NVIDIA Driver + nvidia-container-toolkit.
 #
-# Cách chạy:
-#   docker compose -f docker-compose.yml -f docker-compose.ocr.yml up -d --build
-#
-# Nếu dùng bind-mount (/srv/elib/storage), truyền thêm -f docker-compose.override.yml:
+# QUAN TRỌNG (tránh trỏ nhầm sang named volume `pgdata` trống!):
+# Docker Compose sẽ BỎ QUA `docker-compose.override.yml` khi bạn truyền `-f`.
+# Hãy luôn kèm `-f docker-compose.override.yml`:
 #   docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.ocr.yml up -d --build
+# Hoặc thêm 1 dòng vào `.env` để từ đó chỉ cần gõ `docker compose up -d --build`:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.override.yml:docker-compose.ocr.yml
+#
+# `elib-ocr` dùng `${ELIB_STORAGE_SOURCE:-/srv/elib/storage}` để khớp bind-mount
+# `/srv/elib/storage` trong `docker-compose.override.yml`. Nếu môi trường khác dùng
+# named volume `elib_storage`, đặt `ELIB_STORAGE_SOURCE=elib_storage` trong `.env`.
 
 services:
   elib-ocr:
@@ -23,7 +28,7 @@ services:
       PDF_OCR_DET_MODEL: ${PDF_OCR_DET_MODEL:-mobile}
       PDF_OCR_MODEL_DIR: /models
     volumes:
-      - elib_storage:/data/storage
+      - ${ELIB_STORAGE_SOURCE:-/srv/elib/storage}:/data/storage
       - elib_ocr_models:/models
     deploy:
       resources:
@@ -36,6 +41,7 @@ services:
       - default
 
   elib:
+    build: .
     depends_on:
       postgres:
         condition: service_healthy
