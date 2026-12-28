@@ -4,9 +4,16 @@ import type pg from 'pg';
 import type { AppConfig } from '../config.js';
 import { AppError, badRequest, forbidden, notFound, unauthorized } from '../errors.js';
 import { generateTemporaryPassword, hashPassword } from '../auth/password.js';
-import { deleteAllSessions, type CurrentUser, type UserRole, type UserStatus, type UserType } from '../auth/session.js';
+import {
+  deleteAllSessions,
+  requireAdminUser,
+  type CurrentUser,
+  type UserRole,
+  type UserStatus,
+  type UserType
+} from '../auth/session.js';
+import type { OidcClient } from '../auth/oidc.js';
 import { clearLoginAttemptsForIdentifiers } from '../auth/login-attempts.js';
-import { getCurrentUser } from './auth.js';
 
 interface AdminUserRow {
   id: string;
@@ -71,14 +78,18 @@ function mapAdminUser(row: AdminUserRow, cfg: AppConfig) {
   };
 }
 
+const linkIdentitySchema = z.object({
+  issuer: z.string().trim().url().max(500),
+  subject: z.string().trim().min(1).max(255)
+});
+
 async function requireAdmin(
   pool: pg.Pool,
-  request: FastifyRequest
+  request: FastifyRequest,
+  cfg: AppConfig,
+  oidcClient?: OidcClient
 ): Promise<CurrentUser> {
-  const user = await getCurrentUser(pool, request.cookies);
-  if (!user) throw unauthorized();
-  if (user.role !== 'admin') throw forbidden('Chỉ quản trị viên mới thực hiện được thao tác này');
-  return user;
+  return requireAdminUser(pool, request.cookies, { cfg, oidcClient });
 }
 
 async function loadUser(pool: pg.Pool, id: string): Promise<AdminUserRow> {
@@ -108,9 +119,16 @@ async function countOtherActiveAdmins(pool: pg.Pool, excludeId: string): Promise
  * - POST   /api/admin/users/:id/unlock       — mở khóa đăng nhập
  * Mọi thao tác đều ghi audit log (không ghi mật khẩu).
  */
-export function registerAdminUserRoutes(app: FastifyInstance, pool: pg.Pool, cfg: AppConfig): void {
+export function registerAdminUserRoutes(
+  app: FastifyInstance,
+  pool: pg.Pool,
+  cfg: AppConfig,
+  oidcClient?: OidcClient
+): void {
+  const adminGuard = (request: FastifyRequest) => requireAdmin(pool, request, cfg, oidcClient);
+
   app.get('/api/admin/users', async (request, reply) => {
-    await requireAdmin(pool, request);
+    await adminGuard(request);
     const parsed = listQuerySchema.safeParse(request.query ?? {});
     if (!parsed.success) {
       throw badRequest('INVALID_QUERY', 'Tham số status không hợp lệ.');
@@ -129,7 +147,7 @@ export function registerAdminUserRoutes(app: FastifyInstance, pool: pg.Pool, cfg
   });
 
   app.post('/api/admin/users/:id/approve', async (request, reply) => {
-    const admin = await requireAdmin(pool, request);
+    const admin = await adminGuard(request);
     const { id } = request.params as { id: string };
     const parsed = approveSchema.safeParse(request.body ?? {});
     if (!parsed.success) {
@@ -155,7 +173,7 @@ export function registerAdminUserRoutes(app: FastifyInstance, pool: pg.Pool, cfg
   });
 
   app.post('/api/admin/users/:id/reject', async (request, reply) => {
-    const admin = await requireAdmin(pool, request);
+    const admin = await adminGuard(request);
     const { id } = request.params as { id: string };
     const parsed = rejectSchema.safeParse(request.body ?? {});
     if (!parsed.success) {
@@ -178,7 +196,7 @@ export function registerAdminUserRoutes(app: FastifyInstance, pool: pg.Pool, cfg
   });
 
   app.post('/api/admin/users/bulk-reject', async (request, reply) => {
-    const admin = await requireAdmin(pool, request);
+    const admin = await adminGuard(request);
     const parsed = bulkRejectSchema.safeParse(request.body ?? {});
     if (!parsed.success) {
       throw badRequest('INVALID_INPUT', 'Danh sách id hoặc lý do từ chối không hợp lệ.');
@@ -201,7 +219,7 @@ export function registerAdminUserRoutes(app: FastifyInstance, pool: pg.Pool, cfg
   });
 
   app.patch('/api/admin/users/:id', async (request, reply) => {
-    const admin = await requireAdmin(pool, request);
+    const admin = await adminGuard(request);
     const { id } = request.params as { id: string };
     const parsed = patchSchema.safeParse(request.body ?? {});
     if (!parsed.success || (parsed.data.role === undefined && parsed.data.user_type === undefined && parsed.data.status === undefined)) {
@@ -268,7 +286,7 @@ export function registerAdminUserRoutes(app: FastifyInstance, pool: pg.Pool, cfg
   });
 
   app.post('/api/admin/users/:id/reset-password', async (request, reply) => {
-    const admin = await requireAdmin(pool, request);
+    const admin = await adminGuard(request);
     const { id } = request.params as { id: string };
     await loadUser(pool, id);
     const temporaryPassword = generateTemporaryPassword();
@@ -287,11 +305,79 @@ export function registerAdminUserRoutes(app: FastifyInstance, pool: pg.Pool, cfg
   });
 
   app.post('/api/admin/users/:id/unlock', async (request, reply) => {
-    const admin = await requireAdmin(pool, request);
+    const admin = await adminGuard(request);
     const { id } = request.params as { id: string };
     const target = await loadUser(pool, id);
     await clearLoginAttemptsForIdentifiers(pool, [target.email, target.username ?? '']);
     request.log.info({ audit: 'user_unlocked', adminId: admin.id, userId: id }, 'user login unlocked');
+    return reply.send({ ok: true });
+  });
+
+  // --- Quản trị liên kết thủ công (issuer, subject) <-> user_id ---
+  app.get('/api/admin/users/:id/identities', async (request, reply) => {
+    await adminGuard(request);
+    const { id } = request.params as { id: string };
+    await loadUser(pool, id);
+    const res = await pool.query(
+      `SELECT id, user_id, issuer, subject, linked_by, linked_at
+       FROM user_identities WHERE user_id = $1 ORDER BY linked_at DESC`,
+      [id]
+    );
+    return reply.send({ identities: res.rows });
+  });
+
+  app.post('/api/admin/users/:id/identities', async (request, reply) => {
+    const admin = await adminGuard(request);
+    const { id } = request.params as { id: string };
+    await loadUser(pool, id);
+    const parsed = linkIdentitySchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      throw badRequest('INVALID_IDENTITY', 'Cần cung cấp issuer (URL hợp lệ) và subject.');
+    }
+    const issuer = parsed.data.issuer.replace(/\/+$/, '');
+    const subject = parsed.data.subject;
+    try {
+      const inserted = await pool.query(
+        `INSERT INTO user_identities (user_id, issuer, subject, linked_by)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, user_id, issuer, subject, linked_by, linked_at`,
+        [id, issuer, subject, admin.id]
+      );
+      request.log.info(
+        { audit: 'oidc_identity_linked', adminId: admin.id, userId: id, iss: issuer, sub: subject, ip: request.ip },
+        'oidc identity manually linked'
+      );
+      return reply.code(201).send({ identity: inserted.rows[0] });
+    } catch (err) {
+      if ((err as { code?: string }).code === '23505') {
+        throw new AppError(409, 'IDENTITY_ALREADY_LINKED', 'Định danh (iss, sub) hoặc tài khoản này đã được liên kết.');
+      }
+      throw err;
+    }
+  });
+
+  app.delete('/api/admin/users/:id/identities/:identityId', async (request, reply) => {
+    const admin = await adminGuard(request);
+    const { id, identityId } = request.params as { id: string; identityId: string };
+    if (!z.string().uuid().safeParse(identityId).success) throw notFound('Không tìm thấy liên kết định danh');
+    await loadUser(pool, id);
+    const deleted = await pool.query(
+      'DELETE FROM user_identities WHERE id = $1 AND user_id = $2 RETURNING issuer, subject',
+      [identityId, id]
+    );
+    if (deleted.rows.length === 0) throw notFound('Không tìm thấy liên kết định danh');
+    const row = deleted.rows[0] as { issuer: string; subject: string };
+    request.log.info(
+      {
+        audit: 'oidc_identity_unlinked',
+        adminId: admin.id,
+        userId: id,
+        iss: row.issuer,
+        sub: row.subject,
+        ip: request.ip
+      },
+      'oidc identity unlinked'
+    );
     return reply.send({ ok: true });
   });
 }

@@ -71,6 +71,7 @@ const UNAUTHORIZED_PAGE_HTML = `<!doctype html>
       <button type="submit" id="login-btn">Đăng nhập</button>
       <div class="msg" id="login-msg"></div>
     </form>
+    <p style="margin-top:12px"><a href="/auth/login?return_to=%2Flegal%2Fchat" style="display:block;text-align:center;background:#0a3d2c;color:#fff;text-decoration:none;border-radius:7px;padding:10px 16px;font-weight:600;font-size:14px">Đăng nhập nhân viên (SSO)</a></p>
     <a class="back" href="/">Quay lại trang chủ elib</a>
   </div>
 </div>

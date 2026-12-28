@@ -180,6 +180,30 @@ export interface AppConfig {
   legalDailyLimitPerUser: number;
   /** Miễn hạn mức ngày cho admin hay không (LEGAL_DAILY_LIMIT_ADMIN_EXEMPT, mặc định true). */
   legalDailyLimitAdminExempt: boolean;
+  /** Bật/tắt đăng nhập SSO OIDC qua Keycloak (OIDC_ENABLED, mặc định false). */
+  oidcEnabled: boolean;
+  /** Public issuer URL dùng để xác thực claim `iss` và redirect trình duyệt (OIDC_ISSUER). */
+  oidcIssuer: string | null;
+  /** URL nội bộ (split-horizon) cho discovery/token/JWKS server-to-server (OIDC_INTERNAL_URL). */
+  oidcInternalUrl: string | null;
+  /** Client ID confidential đã đăng ký trên Keycloak (OIDC_CLIENT_ID). */
+  oidcClientId: string | null;
+  /** Client Secret confidential (OIDC_CLIENT_SECRET). Không bao giờ log giá trị này. */
+  oidcClientSecret: string | null;
+  /** Redirect URI đăng ký trên Keycloak trỏ tới /auth/callback (OIDC_REDIRECT_URI). */
+  oidcRedirectUri: string | null;
+  /** Đường dẫn quay về sau khi logout (OIDC_POST_LOGOUT_REDIRECT_URI, mặc định '/'). */
+  oidcPostLogoutRedirectUri: string;
+  /** Khóa mã hóa AES-256-GCM cho token OIDC lưu server-side (OIDC_TOKEN_ENC_KEY; mặc định suy từ SESSION_SECRET). */
+  oidcTokenEncKey: string | null;
+  /** Chu kỳ kiểm tra lại/refresh token với IAM, giây (OIDC_REFRESH_CHECK_SECONDS, mặc định 300 = 5 phút). */
+  oidcRefreshCheckSeconds: number;
+  /** Cửa sổ đọc tiếp tối đa khi IAM sập, giây (OIDC_OFFLINE_GRACE_SECONDS, mặc định 14400 = 4 giờ). */
+  oidcOfflineGraceSeconds: number;
+  /** Timeout gọi HTTP tới IAM, ms (OIDC_HTTP_TIMEOUT_MS, mặc định 5000). */
+  oidcHttpTimeoutMs: number;
+  /** Danh sách email break-glass được phép giữ login mật khẩu local dù đã liên kết IAM. */
+  oidcLocalBreakGlassEmails: string[];
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -257,7 +281,34 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     legalWidgetEnabled: legalWidget.enabled,
     legalWidgetAllowedUserTypes: legalWidget.allowedUserTypes,
     legalDailyLimitPerUser: legalWidget.dailyLimit,
-    legalDailyLimitAdminExempt: legalWidget.adminExempt
+    legalDailyLimitAdminExempt: legalWidget.adminExempt,
+    oidcEnabled:
+      env.OIDC_ENABLED !== undefined
+        ? env.OIDC_ENABLED.toLowerCase() === 'true' || env.OIDC_ENABLED === '1'
+        : false,
+    oidcIssuer: env.OIDC_ISSUER?.trim().replace(/\/+$/, '') || null,
+    oidcInternalUrl: env.OIDC_INTERNAL_URL?.trim().replace(/\/+$/, '') || null,
+    oidcClientId: env.OIDC_CLIENT_ID?.trim() || null,
+    oidcClientSecret: env.OIDC_CLIENT_SECRET?.trim() || null,
+    oidcRedirectUri: env.OIDC_REDIRECT_URI?.trim() || null,
+    oidcPostLogoutRedirectUri: env.OIDC_POST_LOGOUT_REDIRECT_URI?.trim() || '/',
+    oidcTokenEncKey: env.OIDC_TOKEN_ENC_KEY?.trim() || null,
+    oidcRefreshCheckSeconds: (() => {
+      const n = Number.parseInt(env.OIDC_REFRESH_CHECK_SECONDS ?? '', 10);
+      return Number.isFinite(n) && n > 0 ? n : 300;
+    })(),
+    oidcOfflineGraceSeconds: (() => {
+      const n = Number.parseInt(env.OIDC_OFFLINE_GRACE_SECONDS ?? '', 10);
+      return Number.isFinite(n) && n > 0 ? n : 14400;
+    })(),
+    oidcHttpTimeoutMs: (() => {
+      const n = Number.parseInt(env.OIDC_HTTP_TIMEOUT_MS ?? '', 10);
+      return Number.isFinite(n) && n > 0 ? n : 5000;
+    })(),
+    oidcLocalBreakGlassEmails: (env.OIDC_LOCAL_BREAK_GLASS_EMAILS ?? '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s.length > 0)
   };
 }
 

@@ -1,9 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
-import { isActiveUser, type CurrentUser } from '../auth/session.js';
+import { requireAdminUser, type CurrentUser } from '../auth/session.js';
+import type { OidcClient } from '../auth/oidc.js';
 import type { AppConfig } from '../config.js';
-import { badRequest, forbidden, notFound, unauthorized } from '../errors.js';
+import { badRequest, forbidden, notFound } from '../errors.js';
 import { DOCX_MIME, PDF_MIME } from '../files/docx-to-pdf.js';
 import { canPreview, canViewFull } from '../previews/permissions.js';
 import { normalizeUnicode } from '../toc/normalize.js';
@@ -201,13 +202,18 @@ async function loadAdminFileToc(pool: pg.Pool, fileId: string): Promise<AdminFil
   return (res.rows[0] as AdminFileTocRow | undefined) ?? null;
 }
 
-async function requireTocAdmin(pool: pg.Pool, request: FastifyRequest): Promise<CurrentUser> {
-  const user = await getCurrentUser(pool, request.cookies);
-  if (!user || !isActiveUser(user)) throw unauthorized();
-  if (!canManageToc(user)) {
-    throw forbidden('Chỉ quản trị viên mới quản lý được mục lục tài liệu');
-  }
-  return user;
+async function requireTocAdmin(
+  pool: pg.Pool,
+  request: FastifyRequest,
+  cfg: AppConfig,
+  oidcClient?: OidcClient
+): Promise<CurrentUser> {
+  return requireAdminUser(
+    pool,
+    request.cookies,
+    { cfg, oidcClient },
+    'Chỉ quản trị viên mới quản lý được mục lục tài liệu'
+  );
 }
 
 function formatPublicTocResponse(row: DocFileTocRow, user: CurrentUser | null) {
@@ -345,8 +351,10 @@ function sendPublicTocReply(
 export function registerTocRoutes(
   app: FastifyInstance,
   pool: pg.Pool,
-  cfg: AppConfig
+  cfg: AppConfig,
+  oidcClient?: OidcClient
 ): void {
+  const tocAdminGuard = (request: FastifyRequest) => requireTocAdmin(pool, request, cfg, oidcClient);
   app.get(
     '/api/documents/:id/toc',
     { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
@@ -374,7 +382,7 @@ export function registerTocRoutes(
   );
 
   app.get('/api/admin/tocs', async (request, reply) => {
-    await requireTocAdmin(pool, request);
+    await tocAdminGuard(request);
     const parsed = adminListQuerySchema.safeParse(request.query ?? {});
     if (!parsed.success) {
       throw badRequest('INVALID_QUERY', 'Tham số truy vấn danh sách mục lục không hợp lệ.');
@@ -455,7 +463,7 @@ export function registerTocRoutes(
   });
 
   app.get('/api/admin/files/:fileId/toc', async (request, reply) => {
-    await requireTocAdmin(pool, request);
+    await tocAdminGuard(request);
     const { fileId } = request.params as { fileId: string };
     if (!isValidUuid(fileId)) throw notFound('Không tìm thấy file tài liệu');
 
@@ -497,7 +505,7 @@ export function registerTocRoutes(
   });
 
   app.put('/api/admin/files/:fileId/toc/manual', async (request, reply) => {
-    const user = await requireTocAdmin(pool, request);
+    const user = await tocAdminGuard(request);
     const { fileId } = request.params as { fileId: string };
     if (!isValidUuid(fileId)) throw notFound('Không tìm thấy file tài liệu');
 
@@ -590,7 +598,7 @@ export function registerTocRoutes(
   });
 
   app.post('/api/admin/files/:fileId/toc/promote-auto', async (request, reply) => {
-    const user = await requireTocAdmin(pool, request);
+    const user = await tocAdminGuard(request);
     const { fileId } = request.params as { fileId: string };
     if (!isValidUuid(fileId)) throw notFound('Không tìm thấy file tài liệu');
 
@@ -665,7 +673,7 @@ export function registerTocRoutes(
   });
 
   app.delete('/api/admin/files/:fileId/toc/manual', async (request, reply) => {
-    const user = await requireTocAdmin(pool, request);
+    const user = await tocAdminGuard(request);
     const { fileId } = request.params as { fileId: string };
     if (!isValidUuid(fileId)) throw notFound('Không tìm thấy file tài liệu');
 
@@ -708,7 +716,7 @@ export function registerTocRoutes(
   });
 
   app.post('/api/admin/files/:fileId/toc/reextract', async (request, reply) => {
-    const user = await requireTocAdmin(pool, request);
+    const user = await tocAdminGuard(request);
     const { fileId } = request.params as { fileId: string };
     if (!isValidUuid(fileId)) throw notFound('Không tìm thấy file tài liệu');
 
