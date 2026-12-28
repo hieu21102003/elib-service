@@ -20,6 +20,7 @@ import {
   type UserStatus,
   type UserType
 } from '../auth/session.js';
+import type { OidcClient } from '../auth/oidc.js';
 import {
   clearLoginAttempts,
   getLoginAttempt,
@@ -84,12 +85,18 @@ function toCurrentUser(row: UserRow): CurrentUser {
 
 export async function getCurrentUser(
   pool: pg.Pool,
-  cookies: Record<string, string | undefined>
+  cookies: Record<string, string | undefined>,
+  opts: { cfg?: AppConfig; oidcClient?: OidcClient; requireLiveIam?: boolean } = {}
 ): Promise<CurrentUser | null> {
-  return userFromSessionToken(pool, cookies[SESSION_COOKIE]);
+  return userFromSessionToken(pool, cookies[SESSION_COOKIE], opts);
 }
 
-export function registerAuthRoutes(app: FastifyInstance, pool: pg.Pool, cfg: AppConfig): void {
+export function registerAuthRoutes(
+  app: FastifyInstance,
+  pool: pg.Pool,
+  cfg: AppConfig,
+  oidcClient?: OidcClient
+): void {
   app.post(
     '/api/auth/register',
     { config: { rateLimit: { max: cfg.registerRateMax, timeWindow: cfg.registerRateWindowMs } } },
@@ -204,16 +211,56 @@ export function registerAuthRoutes(app: FastifyInstance, pool: pg.Pool, cfg: App
         // Định danh không tồn tại: xác minh giả + vẫn đếm khóa tạm.
         await verifyPassword(await dummyPasswordHash(), password);
         await recordLoginFailure(pool, identifier, ip, cfg.loginMaxFailed, cfg.loginLockMinutes);
+        request.log.warn(
+          { audit: 'login_failed', method: 'local', ip, result: 'invalid_credentials' },
+          'local login failed'
+        );
         throw unauthorized(GENERIC_LOGIN_ERROR);
+      }
+      // Chặn đăng nhập bằng mật khẩu local cho mọi user đã liên kết IAM (user_identities),
+      // trừ ngoại lệ break-glass khai báo trong OIDC_LOCAL_BREAK_GLASS_EMAILS.
+      if (cfg.oidcEnabled && !cfg.oidcLocalBreakGlassEmails.includes(row.email.toLowerCase())) {
+        const linked = await pool.query(
+          'SELECT issuer, subject FROM user_identities WHERE user_id = $1 LIMIT 1',
+          [row.id]
+        );
+        if (linked.rows.length > 0) {
+          const identity = linked.rows[0] as { issuer?: string; subject?: string };
+          request.log.warn(
+            {
+              audit: 'login_failed',
+              method: 'local',
+              userId: row.id,
+              iss: identity.issuer ?? null,
+              sub: identity.subject ?? null,
+              ip,
+              result: 'sso_required'
+            },
+            'local password login blocked for IAM-linked user'
+          );
+          throw new AppError(
+            403,
+            'SSO_REQUIRED',
+            'Tài khoản này đã liên kết SSO. Vui lòng dùng nút "Đăng nhập nhân viên (SSO)".'
+          );
+        }
       }
       if (!(await verifyPassword(row.password_hash, password))) {
         await recordLoginFailure(pool, identifier, ip, cfg.loginMaxFailed, cfg.loginLockMinutes);
+        request.log.warn(
+          { audit: 'login_failed', method: 'local', userId: row.id, ip, result: 'invalid_credentials' },
+          'local login failed'
+        );
         throw unauthorized(GENERIC_LOGIN_ERROR);
       }
 
       // Mật khẩu ĐÚNG từ đây — mới được lộ trạng thái tài khoản.
       await clearLoginAttempts(pool, identifier, ip);
       if (row.status === 'pending') {
+        request.log.warn(
+          { audit: 'login_failed', method: 'local', userId: row.id, ip, result: 'account_pending' },
+          'local login denied: account pending'
+        );
         throw new AppError(
           403,
           'ACCOUNT_PENDING',
@@ -222,6 +269,10 @@ export function registerAuthRoutes(app: FastifyInstance, pool: pg.Pool, cfg: App
       }
       if (row.status !== 'active') {
         // rejected/disabled: thông báo chung, không lộ lý do nội bộ.
+        request.log.warn(
+          { audit: 'login_failed', method: 'local', userId: row.id, ip, result: 'account_not_active' },
+          'local login denied: account not active'
+        );
         throw new AppError(403, 'ACCOUNT_NOT_ACTIVE', 'Tài khoản không thể đăng nhập. Vui lòng liên hệ quản trị viên.');
       }
 
@@ -233,6 +284,10 @@ export function registerAuthRoutes(app: FastifyInstance, pool: pg.Pool, cfg: App
         path: '/',
         maxAge: cfg.sessionTtlDays * 24 * 60 * 60
       });
+      request.log.info(
+        { audit: 'login', method: 'local', userId: row.id, userType: row.user_type, ip, result: 'ok' },
+        'user logged in via local password'
+      );
       return reply.send({ user: toCurrentUser(row) });
     }
   );
@@ -266,13 +321,29 @@ export function registerAuthRoutes(app: FastifyInstance, pool: pg.Pool, cfg: App
   });
 
   app.post('/api/auth/logout', async (request, reply) => {
+    const user = await getCurrentUser(pool, request.cookies, { cfg, oidcClient }).catch(() => null);
     await deleteSession(pool, request.cookies[SESSION_COOKIE]);
     reply.clearCookie(SESSION_COOKIE, { path: '/' });
+    request.log.info(
+      {
+        audit: 'logout',
+        method: user?.authMethod ?? 'local',
+        userId: user?.id ?? null,
+        iss: user?.oidcIssuer ?? null,
+        sub: user?.oidcSub ?? null,
+        ip: request.ip,
+        result: 'ok'
+      },
+      'user logged out'
+    );
     return reply.send({ ok: true });
   });
 
   app.get('/api/auth/me', async (request, reply) => {
-    const user = await getCurrentUser(pool, request.cookies);
+    const user =
+      request.currentUser !== undefined
+        ? request.currentUser
+        : await getCurrentUser(pool, request.cookies, { cfg, oidcClient });
     if (!user) throw unauthorized();
     return reply.send({ user });
   });

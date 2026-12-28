@@ -11,8 +11,10 @@ import {
   canDownloadOriginal,
   canUpload,
   canUploadStandardFile,
+  requireAdminUser,
   type CurrentUser
 } from '../auth/session.js';
+import type { OidcClient } from '../auth/oidc.js';
 import { findOrCreateStandardForUpload } from '../standards/repository.js';
 import { canViewFull } from '../previews/permissions.js';
 import { parseDocumentListQuery } from '../documents/list-query.js';
@@ -182,7 +184,8 @@ export function registerDocumentRoutes(
   app: FastifyInstance,
   pool: pg.Pool,
   storage: LocalDiskStorage,
-  cfg: AppConfig
+  cfg: AppConfig,
+  oidcClient?: OidcClient
 ): void {
   app.post('/api/documents', async (request, reply) => {
     const user = await getCurrentUser(pool, request.cookies);
@@ -511,7 +514,10 @@ export function registerDocumentRoutes(
     { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
     async (request, reply) => {
       const query = parseDocumentListQuery(request.query);
-      const user = await getCurrentUser(pool, request.cookies);
+      const user =
+        request.currentUser !== undefined
+          ? request.currentUser
+          : await getCurrentUser(pool, request.cookies, { cfg, oidcClient });
 
       const params: unknown[] = [];
       const where: string[] = [];
@@ -648,11 +654,12 @@ export function registerDocumentRoutes(
   // documents.current_file_id quyết định file nào được phục vụ ở danh sách,
   // /preview và /view; các phiên bản khác vẫn giữ nguyên trên đĩa + DB.
   app.patch('/api/documents/:id/current-version', async (request, reply) => {
-    const user = await getCurrentUser(pool, request.cookies);
-    if (!user) throw unauthorized();
-    if (user.role !== 'admin') {
-      throw forbidden('Chỉ quản trị viên mới đặt lại được phiên bản hiện hành');
-    }
+    const user = await requireAdminUser(
+      pool,
+      request.cookies,
+      { cfg, oidcClient },
+      'Chỉ quản trị viên mới đặt lại được phiên bản hiện hành'
+    );
 
     const { id } = request.params as { id: string };
     if (!z.string().uuid().safeParse(id).success) throw notFound();
@@ -727,8 +734,10 @@ export function registerDocumentRoutes(
       | undefined;
     if (!row) throw notFound();
 
-    const user = await getCurrentUser(pool, request.cookies);
-    // Tải bản gốc: CHỈ người tạo tài liệu hoặc admin (canDownloadOriginal).
+    const user =
+      request.currentUser !== undefined
+        ? request.currentUser
+        : await getCurrentUser(pool, request.cookies, { cfg, oidcClient });
     // Chưa đăng nhập giữ quy ước cũ của route này (401); đã đăng nhập mà
     // không có quyền -> 403 DOWNLOAD_FORBIDDEN. Tài liệu/file không tồn tại
     // vẫn 404 như trước (kiểm tra ở trên, không lộ thêm thông tin).
@@ -742,6 +751,19 @@ export function registerDocumentRoutes(
     }
 
     const stream = await storage.open(row.storage_path);
+    request.log.info(
+      {
+        audit: 'download',
+        userId: user?.id ?? null,
+        iss: user?.oidcIssuer ?? null,
+        sub: user?.oidcSub ?? null,
+        documentId: row.doc_id,
+        fileId: row.file_id,
+        ip: request.ip,
+        result: 'ok'
+      },
+      'original document downloaded'
+    );
     const encoded = encodeURIComponent(row.original_filename);
     reply
       .header('Content-Type', row.mime_type)

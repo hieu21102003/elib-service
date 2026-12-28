@@ -10,6 +10,7 @@ import { createPool } from './db.js';
 import { AppError } from './errors.js';
 import { LocalDiskStorage } from './storage/local-disk.js';
 import { registerAuthRoutes, getCurrentUser } from './routes/auth.js';
+import { registerOidcAuthRoutes } from './routes/auth-oidc.js';
 import { registerAdminUserRoutes } from './routes/admin-users.js';
 import { registerAdminStandardRoutes } from './routes/admin-standards.js';
 import { registerCategoryRoutes } from './routes/categories.js';
@@ -29,6 +30,7 @@ import { startTocJob } from './toc/job.js';
 import { startDocxRenderJob } from './files/docx-render-job.js';
 import { startPdfOcrJob } from './files/pdf-ocr-job.js';
 import { SESSION_COOKIE as SESSION_COOKIE_NAME } from './auth/session.js';
+import { OidcClient } from './auth/oidc.js';
 
 export interface CreateAppOptions {
   pool?: pg.Pool;
@@ -69,13 +71,15 @@ export interface CreateAppOptions {
   logStream?: NodeJS.WritableStream;
   legalDeps?: LegalRoutesDeps;
   standardsChatDeps?: StandardsChatRoutesDeps;
-
+  /** OIDC client tùy chọn (test tiêm fetchImpl / clock giả). */
+  oidcClient?: OidcClient;
 }
 
 export async function createApp(opts: CreateAppOptions = {}) {
   const cfg = opts.config ?? loadConfig();
   const pool = opts.pool ?? createPool(cfg.databaseUrl);
   const storage = opts.storage ?? new LocalDiskStorage(cfg.storageRoot);
+  const oidcClient = opts.oidcClient ?? new OidcClient(cfg);
 
   // trustProxy: Fastify v5 KHÔNG hỗ trợ dạng số (coi là không tin gì cả),
   // nên chuyển "số hop" trong config thành trust function: chỉ tin đúng
@@ -154,7 +158,7 @@ export async function createApp(opts: CreateAppOptions = {}) {
   ]);
   app.addHook('preHandler', async (request) => {
     if (!request.cookies[SESSION_COOKIE_NAME]) return;
-    const user = await getCurrentUser(pool, request.cookies);
+    const user = await getCurrentUser(pool, request.cookies, { cfg, oidcClient });
     request.currentUser = user;
     if (!user?.mustChangePassword) return;
     const key = `${request.method.toUpperCase()} ${request.url.split('?')[0]}`;
@@ -203,15 +207,16 @@ export async function createApp(opts: CreateAppOptions = {}) {
   app.get('/', serveUploadPage as never);
   app.get('/upload', serveUploadPage as never);
 
-  registerAuthRoutes(app, pool, cfg);
-  registerAdminUserRoutes(app, pool, cfg);
-  registerAdminStandardRoutes(app, pool);
+  registerAuthRoutes(app, pool, cfg, oidcClient);
+  registerOidcAuthRoutes(app, pool, cfg, oidcClient);
+  registerAdminUserRoutes(app, pool, cfg, oidcClient);
+  registerAdminStandardRoutes(app, pool, cfg, oidcClient);
   registerCategoryRoutes(app, pool);
-  registerDocumentRoutes(app, pool, storage, cfg);
+  registerDocumentRoutes(app, pool, storage, cfg, oidcClient);
   registerPreviewRoutes(app, pool, storage, cfg);
   registerInternalStandardsRoutes(app, pool, cfg);
   registerStandardFileRoutes(app, pool);
-  registerTocRoutes(app, pool, cfg);
+  registerTocRoutes(app, pool, cfg, oidcClient);
   registerLegalRoutes(app, pool, opts.legalDeps);
   registerStandardsChatRoutes(app, pool, opts.standardsChatDeps);
 

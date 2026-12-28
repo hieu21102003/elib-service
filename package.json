@@ -29,6 +29,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "create-admin": "tsx src/scripts/create-admin.ts",
+    "link-oidc": "tsx src/scripts/link-oidc-identity.ts",
     "dev": "tsx watch src/server.ts",
     "migrate": "tsx src/scripts/migrate.ts",
     "seed:categories": "tsx src/scripts/seed-categories.ts",

@@ -1,9 +1,10 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type pg from 'pg';
-import { badRequest, forbidden, notFound, unauthorized } from '../errors.js';
-import type { CurrentUser } from '../auth/session.js';
-import { getCurrentUser } from './auth.js';
+import { badRequest, notFound } from '../errors.js';
+import type { AppConfig } from '../config.js';
+import { requireAdminUser, type CurrentUser } from '../auth/session.js';
+import type { OidcClient } from '../auth/oidc.js';
 import { lightNormalizeCode } from '../standards/light-normalize.js';
 import {
   findStandardByCode,
@@ -52,13 +53,6 @@ const putBodySchema = z.object({
   replaces: relationInputSchema.nullable().optional(),
   replaced_by: relationInputSchema.nullable().optional()
 });
-
-async function requireAdmin(pool: pg.Pool, request: FastifyRequest): Promise<CurrentUser> {
-  const user = await getCurrentUser(pool, request.cookies);
-  if (!user) throw unauthorized();
-  if (user.role !== 'admin') throw forbidden('Chỉ quản trị viên mới thực hiện được thao tác này');
-  return user;
-}
 
 function edgeCode(r: LookupRelation): string {
   return r.other_code_display ?? r.other_normalized_code ?? r.to_code_raw;
@@ -109,9 +103,17 @@ function parseCodeParam(raw: string): string {
   return parsed.data;
 }
 
-export function registerAdminStandardRoutes(app: FastifyInstance, pool: pg.Pool): void {
+export function registerAdminStandardRoutes(
+  app: FastifyInstance,
+  pool: pg.Pool,
+  cfg?: AppConfig,
+  oidcClient?: OidcClient
+): void {
+  const requireAdmin = (request: FastifyRequest): Promise<CurrentUser> =>
+    requireAdminUser(pool, request.cookies, { cfg, oidcClient });
+
   app.get('/api/admin/standards/:code', async (request, reply) => {
-    await requireAdmin(pool, request);
+    await requireAdmin(request);
     const { code: rawCode } = request.params as { code: string };
     const code = parseCodeParam(rawCode);
     const light = lightNormalizeCode(code);
@@ -125,7 +127,7 @@ export function registerAdminStandardRoutes(app: FastifyInstance, pool: pg.Pool)
   });
 
   app.put('/api/admin/standards/:code', async (request, reply) => {
-    const admin = await requireAdmin(pool, request);
+    const admin = await requireAdmin(request);
     const { code: rawCode } = request.params as { code: string };
     const code = parseCodeParam(rawCode);
     const parsed = putBodySchema.safeParse(request.body ?? {});

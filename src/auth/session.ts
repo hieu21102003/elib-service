@@ -1,5 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type pg from 'pg';
+import type { AppConfig } from '../config.js';
+import { AppError, forbidden, unauthorized } from '../errors.js';
+import {
+  verifyOidcSessionFreshness,
+  type OidcClient,
+  type OidcSessionDbRow
+} from './oidc.js';
 
 export const SESSION_COOKIE = 'elib_session';
 
@@ -19,10 +26,21 @@ export interface CurrentUser {
   status: UserStatus;
   /** Đang dùng mật khẩu tạm (admin đặt lại) — chỉ được vào màn hình đổi mật khẩu. */
   mustChangePassword: boolean;
+  /** Phương thức xác thực của phiên hiện tại ('local' hoặc 'oidc'). */
+  authMethod?: 'local' | 'oidc';
+  oidcIssuer?: string | null;
+  oidcSub?: string | null;
+  oidcSid?: string | null;
+  /** Trạng thái kết nối tới IAM của phiên OIDC (false = đang đọc trong cửa sổ ân hạn 4h). */
+  iamReachable?: boolean;
+}
+
+export function hashSessionToken(rawToken: string): string {
+  return createHash('sha256').update(rawToken).digest('hex');
 }
 
 function hashToken(rawToken: string): string {
-  return createHash('sha256').update(rawToken).digest('hex');
+  return hashSessionToken(rawToken);
 }
 
 export function newRawToken(): string {
@@ -43,37 +61,97 @@ export async function createSession(pool: pg.Pool, userId: string, ttlDays: numb
   return raw;
 }
 
+export interface CreateOidcSessionInput {
+  userId: string;
+  ttlSeconds: number;
+  issuer: string;
+  sub: string;
+  sid: string | null;
+  accessTokenEnc: string;
+  refreshTokenEnc: string | null;
+  idTokenEnc: string | null;
+  verifiedAtIso: string;
+}
+
+/** Tạo session OIDC phía server (token đã mã hóa AES-256-GCM, không trả xuống trình duyệt). */
+export async function createOidcSession(
+  pool: pg.Pool,
+  input: CreateOidcSessionInput
+): Promise<string> {
+  const raw = newRawToken();
+  const expires = new Date(Date.now() + input.ttlSeconds * 1000);
+  await pool.query(
+    `INSERT INTO sessions (
+       user_id, token_hash, expires_at,
+       auth_method, oidc_issuer, oidc_sub, oidc_sid,
+       access_token_enc, refresh_token_enc, id_token_enc,
+       last_iam_verified_at, iam_status
+     ) VALUES ($1,$2,$3,'oidc',$4,$5,$6,$7,$8,$9,$10,'ok')`,
+    [
+      input.userId,
+      hashToken(raw),
+      expires.toISOString(),
+      input.issuer,
+      input.sub,
+      input.sid,
+      input.accessTokenEnc,
+      input.refreshTokenEnc,
+      input.idTokenEnc,
+      input.verifiedAtIso
+    ]
+  );
+  return raw;
+}
+
+export interface UserFromSessionOptions {
+  cfg?: AppConfig;
+  oidcClient?: OidcClient;
+  /** Bắt buộc kiểm tra sống với IAM cho phiên OIDC (thao tác admin / nhạy cảm). */
+  requireLiveIam?: boolean;
+}
+
 /**
  * Tra người dùng từ session token — LUÔN đọc role/status/user_type từ DB ở
  * mỗi request (không tin giá trị cache trong cookie), nên vô hiệu hóa/từ chối/
  * đổi role/đổi user_type có hiệu lực ngay ở request kế tiếp.
- * Tài khoản không ở trạng thái 'active' coi như chưa đăng nhập (phiên bị thu hồi).
- * Row thiếu cột status (FakePool cũ / DB chưa migrate 005) được coi là 'active'
- * để không phá vỡ hành vi trước migration.
+ * Với phiên OIDC (`auth_method='oidc'`), tự động chạy refresh-check (mỗi 5 phút)
+ * và cho phép đọc tiếp tối đa 4 giờ khi IAM sập (`iamReachable=false`).
  */
-export async function userFromSessionToken(pool: pg.Pool, rawToken: string | undefined): Promise<CurrentUser | null> {
+export async function userFromSessionToken(
+  pool: pg.Pool,
+  rawToken: string | undefined,
+  opts: UserFromSessionOptions = {}
+): Promise<CurrentUser | null> {
   if (!rawToken) return null;
+  const tokenHash = hashToken(rawToken);
   const result = await pool.query(
-    `SELECT u.id, u.username, u.email, u.role, u.display_name, u.status, u.user_type, u.must_change_password
+    `SELECT u.id, u.username, u.email, u.role, u.display_name, u.status, u.user_type, u.must_change_password,
+            s.auth_method, s.oidc_issuer, s.oidc_sub, s.oidc_sid,
+            s.access_token_enc, s.refresh_token_enc, s.id_token_enc,
+            s.last_iam_verified_at, s.iam_status
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = $1 AND s.expires_at > now()`,
-    [hashToken(rawToken)]
+    [tokenHash]
   );
-  const row = result.rows[0] as
-    | {
-        id: string;
-        username: string | null;
-        email: string;
-        role: UserRole;
-        display_name: string | null;
-        status: UserStatus | null;
-        user_type: UserType | null;
-        must_change_password: boolean | null;
-      }
-    | undefined;
+  const row = result.rows[0] as OidcSessionDbRow | undefined;
   if (!row) return null;
   const status = row.status ?? 'active';
   if (status !== 'active') return null;
+
+  if (row.auth_method === 'oidc' && opts.cfg && opts.oidcClient) {
+    const checked = await verifyOidcSessionFreshness(pool, tokenHash, row, opts.cfg, opts.oidcClient, {
+      force: opts.requireLiveIam === true
+    });
+    if (opts.requireLiveIam && !checked.iamReachable && !checked.revoked) {
+      throw new AppError(
+        503,
+        'IAM_UNAVAILABLE',
+        'Hệ thống xác thực tập trung (IAM) tạm thời không khả dụng. Thao tác quản trị bị chặn.'
+      );
+    }
+    return checked.user;
+  }
+
   return {
     id: row.id,
     username: row.username ?? null,
@@ -82,13 +160,87 @@ export async function userFromSessionToken(pool: pg.Pool, rawToken: string | und
     displayName: row.display_name,
     userType: row.user_type ?? null,
     status,
-    mustChangePassword: row.must_change_password === true
+    mustChangePassword: row.must_change_password === true,
+    authMethod: row.auth_method ?? 'local',
+    oidcIssuer: row.oidc_issuer ?? null,
+    oidcSub: row.oidc_sub ?? null,
+    oidcSid: row.oidc_sid ?? null,
+    iamReachable: row.iam_status !== 'unreachable'
+  };
+}
+
+/**
+ * Kiểm tra quyền admin tập trung (fail-closed):
+ * Với phiên OIDC, bắt buộc xác minh trực tiếp với IAM trước khi cho chạy thao tác admin.
+ * Nếu IAM sập -> trả 503 IAM_UNAVAILABLE; nếu phiên bị thu hồi -> trả 401.
+ */
+export async function requireAdminUser(
+  pool: pg.Pool,
+  cookies: Record<string, string | undefined>,
+  opts: { cfg?: AppConfig; oidcClient?: OidcClient } = {},
+  forbiddenMessage = 'Chỉ quản trị viên mới thực hiện được thao tác này'
+): Promise<CurrentUser> {
+  const user = await userFromSessionToken(pool, cookies[SESSION_COOKIE], {
+    cfg: opts.cfg,
+    oidcClient: opts.oidcClient,
+    requireLiveIam: true
+  });
+  if (!user) throw unauthorized();
+  if (user.role !== 'admin') throw forbidden(forbiddenMessage);
+  return user;
+}
+
+export async function getOidcSessionTokens(
+  pool: pg.Pool,
+  rawToken: string | undefined
+): Promise<{ idTokenEnc: string | null; oidcIssuer: string | null; oidcSub: string | null; authMethod: string | null } | null> {
+  if (!rawToken) return null;
+  const res = await pool.query(
+    `SELECT auth_method, id_token_enc, oidc_issuer, oidc_sub
+     FROM sessions WHERE token_hash = $1`,
+    [hashToken(rawToken)]
+  );
+  const row = res.rows[0] as
+    | { auth_method?: string | null; id_token_enc?: string | null; oidc_issuer?: string | null; oidc_sub?: string | null }
+    | undefined;
+  if (!row) return null;
+  return {
+    authMethod: row.auth_method ?? 'local',
+    idTokenEnc: row.id_token_enc ?? null,
+    oidcIssuer: row.oidc_issuer ?? null,
+    oidcSub: row.oidc_sub ?? null
   };
 }
 
 export async function deleteSession(pool: pg.Pool, rawToken: string | undefined): Promise<void> {
   if (!rawToken) return;
   await pool.query('DELETE FROM sessions WHERE token_hash = $1', [hashToken(rawToken)]);
+}
+
+/** Xóa mọi phiên OIDC khớp `sid` (phục vụ Backchannel Logout). */
+export async function deleteSessionsByOidcSid(
+  pool: pg.Pool,
+  issuer: string,
+  sid: string
+): Promise<number> {
+  const res = await pool.query(
+    'DELETE FROM sessions WHERE oidc_issuer = $1 AND oidc_sid = $2 RETURNING token_hash',
+    [issuer, sid]
+  );
+  return res.rowCount ?? res.rows.length;
+}
+
+/** Xóa mọi phiên OIDC khớp `(iss, sub)` (phục vụ Backchannel Logout). */
+export async function deleteSessionsByOidcSub(
+  pool: pg.Pool,
+  issuer: string,
+  sub: string
+): Promise<number> {
+  const res = await pool.query(
+    'DELETE FROM sessions WHERE oidc_issuer = $1 AND oidc_sub = $2 RETURNING token_hash',
+    [issuer, sub]
+  );
+  return res.rowCount ?? res.rows.length;
 }
 
 /** Xóa mọi phiên của một người dùng (khi admin đặt lại mật khẩu / vô hiệu hóa). */
